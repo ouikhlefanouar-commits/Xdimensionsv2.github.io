@@ -1,0 +1,6 @@
+{
+  "name": "OUIPANNELS — 3D PV MPPT & Boost Converter Simulation",
+  "description": "Interactive 3D photovoltaic engineering presentation and real-time single-diode Newton-Raphson, DC-DC boost converter, sun tracking, and Perturb & Observe MPPT simulation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

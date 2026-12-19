@@ -1,0 +1,349 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 26 26'%3E%3Cpath d='M13 1.5 Q14.8 11.2 24.5 13 Q14.8 14.8 13 24.5 Q11.2 14.8 1.5 13 Q11.2 11.2 13 1.5 Z' fill='%239333EA' stroke='%23F3E8FF' stroke-width='1.1'/%3E%3C/svg%3E") 13 13, auto;
+  }
+
+  button,
+  a,
+  select,
+  input[type="range"],
+  [role="button"] {
+    cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M14 1.2 Q16 12 26.8 14 Q16 16 14 26.8 Q12 16 1.2 14 Q12 12 14 1.2 Z' fill='%23A855F7' stroke='%23FFFFFF' stroke-width='1.2'/%3E%3C/svg%3E") 14 14, pointer;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    background-color: #1f2a44;
+    color: #111315;
+  }
+}
+
+/* Smooth Framer-style enter, crossfade, and micro-motion keyframes */
+@keyframes ouiLogoReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(24px) scale(0.9);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ouiWingUnfurl {
+  0% {
+    opacity: 0;
+    transform: scaleX(0.32) scaleY(0.88);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(1) scaleY(1);
+  }
+}
+
+/* Lightning McQueen "Kachow!" diagonal glossy sheen sweep across the transparent bat */
+@keyframes kachowSweep {
+  0%,
+  56% {
+    transform: translateX(-160%) skewX(-24deg);
+    opacity: 0;
+  }
+  62% {
+    opacity: 0.92;
+  }
+  74% {
+    transform: translateX(185%) skewX(-24deg);
+    opacity: 0.95;
+  }
+  78%,
+  100% {
+    transform: translateX(185%) skewX(-24deg);
+    opacity: 0;
+  }
+}
+
+@keyframes kachowSparkle {
+  0%,
+  64%,
+  84%,
+  100% {
+    opacity: 0;
+    transform: scale(0.3) rotate(0deg);
+  }
+  72% {
+    opacity: 1;
+    transform: scale(1.35) rotate(22deg);
+  }
+}
+
+/* Compositor-safe shine pulse on the Purple Gemini Star (opacity + transform only, zero filter repaint) */
+@keyframes redStarShine {
+  0%,
+  100% {
+    opacity: 0.88;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes ouiFramerEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ouiSlideSwap {
+  0% {
+    opacity: 0;
+    transform: translateX(18px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes ouiFloatHint {
+  0%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.78;
+  }
+  50% {
+    transform: translateY(6px);
+    opacity: 1;
+  }
+}
+
+@keyframes ouiNasaSweep {
+  0% {
+    stroke-dashoffset: 560;
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+.animate-logo-entrance {
+  animation: ouiLogoReveal 1.05s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-wing-unfurl {
+  transform-origin: center;
+  animation: ouiWingUnfurl 1.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-kachow-sweep {
+  animation: kachowSweep 3.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-kachow-sparkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: kachowSparkle 3.8s ease-out infinite;
+}
+
+@keyframes kachowInstantSweep {
+  0% {
+    transform: translateX(-140%) skewX(-24deg);
+    opacity: 0.96;
+  }
+  26% {
+    transform: translateX(185%) skewX(-24deg);
+    opacity: 0.96;
+  }
+  30%,
+  56% {
+    transform: translateX(185%) skewX(-24deg);
+    opacity: 0;
+  }
+  62% {
+    transform: translateX(-140%) skewX(-24deg);
+    opacity: 0.92;
+  }
+  78% {
+    transform: translateX(185%) skewX(-24deg);
+    opacity: 0.95;
+  }
+  82%,
+  100% {
+    transform: translateX(185%) skewX(-24deg);
+    opacity: 0;
+  }
+}
+
+@keyframes kachowInstantSpark {
+  0% {
+    opacity: 1;
+    transform: scale(1.45) rotate(24deg);
+  }
+  18% {
+    opacity: 0;
+    transform: scale(0.35) rotate(0deg);
+  }
+  68%,
+  85%,
+  100% {
+    opacity: 0;
+    transform: scale(0.3) rotate(0deg);
+  }
+  74% {
+    opacity: 1;
+    transform: scale(1.3) rotate(20deg);
+  }
+}
+
+.animate-kachow-instant {
+  animation: kachowInstantSweep 3.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-kachow-instant-spark {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: kachowInstantSpark 3.8s ease-out infinite;
+}
+
+.animate-red-star-shine {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: redStarShine 2.3s ease-in-out infinite;
+}
+
+.animate-oui-pop {
+  animation: ouiFramerEnter 0.52s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-framer-slide {
+  animation: ouiSlideSwap 0.46s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-nasa-orbit {
+  stroke-dasharray: 560;
+  animation: ouiNasaSweep 1.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-scroll-float {
+  animation: ouiFloatHint 2.2s ease-in-out infinite;
+}
+
+/* Smooth sliding indeterminate progress sweep for 3D scene loading bars */
+@keyframes ouiLoadingSweep {
+  0% {
+    transform: translateX(-110%);
+  }
+  50% {
+    transform: translateX(55%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.animate-loading-sweep {
+  animation: ouiLoadingSweep 1.3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
+/* 90/120Hz GPU-Composited Liquid Glass surfaces (Navy #1F2A44 · Warm Beige #E8DCC8 · Soft Gold #C6A75E) */
+.iphone-liquid-glass {
+  background: linear-gradient(
+    145deg,
+    rgba(232, 220, 200, 0.34) 0%,
+    rgba(232, 220, 200, 0.2) 48%,
+    rgba(198, 167, 94, 0.24) 100%
+  );
+  backdrop-filter: blur(10px) saturate(140%);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  border: 1px solid rgba(232, 220, 200, 0.44);
+  box-shadow:
+    inset 0 1.5px 1px rgba(232, 220, 200, 0.72),
+    inset 0 -1px 1px rgba(198, 167, 94, 0.28),
+    0 18px 40px -12px rgba(16, 23, 40, 0.5);
+  transform: translateZ(0);
+}
+
+.iphone-liquid-glass-dark {
+  background: linear-gradient(
+    155deg,
+    rgba(31, 42, 68, 0.9) 0%,
+    rgba(24, 34, 56, 0.86) 55%,
+    rgba(18, 25, 43, 0.94) 100%
+  );
+  backdrop-filter: blur(10px) saturate(140%);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  border: 1px solid rgba(232, 220, 200, 0.3);
+  box-shadow:
+    inset 0 1.5px 0 rgba(232, 220, 200, 0.42),
+    inset 0 -1px 0 rgba(198, 167, 94, 0.32),
+    0 18px 44px -12px rgba(12, 18, 32, 0.6);
+  transform: translateZ(0);
+}
+
+/* Compositor-safe Liquid Glass HUD over active WebGL canvas (Warm Beige #E8DCC8 + Soft Gold #C6A75E) */
+.liquid-glass-panel {
+  background: linear-gradient(
+    145deg,
+    rgba(232, 220, 200, 0.96) 0%,
+    rgba(220, 205, 180, 0.92) 100%
+  );
+  border: 1px solid rgba(198, 167, 94, 0.58);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 250, 240, 0.78),
+    0 18px 44px -12px rgba(18, 26, 45, 0.36);
+}
+
+/* Precision range slider styling (Navy #1F2A44 + Soft Gold #C6A75E) */
+input[type="range"].oui-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(31, 42, 68, 0.24);
+  outline: none;
+}
+
+input[type="range"].oui-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #1f2a44;
+  border: 2px solid #c6a75e;
+  box-shadow: 0 1px 4px rgba(18, 26, 45, 0.35);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+input[type="range"].oui-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.16);
+}

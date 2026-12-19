@@ -1,0 +1,582 @@
+// Gentle ambient background music controller for the OUIPANNELS 3D Simulation workspace.
+// Plays YouTube track gk8C7ZxsJCU at 11% default volume with smooth sine-eased fade-in
+// and fade-out transitions, plus a warm Web Audio harmonic fallback if YouTube is blocked.
+
+const TARGET_VIDEO_ID = 'gk8C7ZxsJCU';
+export const DEFAULT_SIM_VOLUME_PCT = 11; // Requested 11% volume inside the 3D simulations
+const WEB_AUDIO_MAX_GAIN = 0.22;
+const FADE_IN_DURATION_MS = 2600;
+const FADE_OUT_DURATION_MS = 1800;
+
+interface YTPlayer {
+  setVolume: (vol: number) => void;
+  mute?: () => void;
+  unMute?: () => void;
+  playVideo: () => void;
+  pauseVideo: () => void;
+  stopVideo: () => void;
+  destroy: () => void;
+  getPlayerState?: () => number;
+  getIframe?: () => HTMLIFrameElement;
+}
+
+function easeInOutSine(t: number): number {
+  return -(Math.cos(Math.PI * t) - 1) / 2;
+}
+
+class SimulationAmbientSoundtrack {
+  private active = false;
+  private fadingOut = false;
+  private muted = false;
+  private userUnlocked = false;
+  private targetVolumePct = DEFAULT_SIM_VOLUME_PCT;
+  private hostEl: HTMLElement | null = null;
+
+  // YouTube state
+  private ytPlayer: YTPlayer | null = null;
+  private ytReady = false;
+  private ytPlaying = false;
+  private currentYtVol = 0;
+  private ytFadeRafId: number | null = null;
+  private fallbackTimer: number | null = null;
+
+  // Web Audio Fallback state
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private schedulerTimer: number | null = null;
+  private cleanupTimer: number | null = null;
+  private stepIdx = 0;
+
+  public setHostElement(el: HTMLElement | null) {
+    this.hostEl = el;
+    if (el && this.active && !this.ytPlayer) {
+      this.mountYouTubePlayer();
+    }
+  }
+
+  public setMuted(muted: boolean) {
+    this.muted = muted;
+    if (muted) {
+      this.animateYouTubeVolume(0, 260);
+      if (this.ytPlayer && this.ytReady) {
+        try {
+          this.ytPlayer.mute?.();
+        } catch {
+          // Ignore
+        }
+      }
+      if (this.ctx && this.masterGain) {
+        this.rampWebAudioGain(0.0001, 0.25);
+      }
+    } else {
+      this.userUnlocked = true;
+      if (this.active) {
+        if (this.ytPlayer && this.ytReady) {
+          try {
+            this.ytPlayer.unMute?.();
+            this.ytPlayer.playVideo();
+          } catch {
+            // Ignore
+          }
+          this.animateYouTubeVolume(this.targetVolumePct, 650);
+        }
+        if (this.ctx && this.masterGain) {
+          if (this.ctx.state === 'suspended') {
+            void this.ctx.resume();
+          }
+          this.rampWebAudioGain(this.getTargetWebGain(), 0.65);
+        } else if (!this.ytPlaying) {
+          this.startWebAudioFallback();
+        }
+      }
+    }
+  }
+
+  public setVolumePercent(pct: number) {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    this.targetVolumePct = clamped;
+    if (!this.active || this.muted) return;
+
+    if (this.ytPlayer && this.ytReady) {
+      try {
+        this.ytPlayer.unMute?.();
+        this.ytPlayer.setVolume(clamped);
+      } catch {
+        // Ignore
+      }
+      this.currentYtVol = clamped;
+    }
+    if (this.ctx && this.masterGain) {
+      this.rampWebAudioGain(this.getTargetWebGain(), 0.15);
+    }
+  }
+
+  private getTargetWebGain(): number {
+    if (this.muted || this.targetVolumePct <= 0) return 0.0001;
+    const normalized = this.targetVolumePct / 100;
+    return Math.max(0.0001, 0.05 + normalized * WEB_AUDIO_MAX_GAIN);
+  }
+
+  public start(forceFromGesture = false) {
+    if (forceFromGesture) {
+      this.userUnlocked = true;
+    }
+    const wasAlreadyActive = this.active && !this.fadingOut;
+    this.active = true;
+    this.fadingOut = false;
+
+    if (this.cleanupTimer) {
+      window.clearTimeout(this.cleanupTimer);
+      this.cleanupTimer = null;
+    }
+
+    this.mountYouTubePlayer();
+
+    if (this.ytReady && this.ytPlayer) {
+      try {
+        if (!this.muted) {
+          this.ytPlayer.unMute?.();
+          if (!wasAlreadyActive) {
+            this.ytPlayer.setVolume(Math.round(this.currentYtVol));
+          }
+          this.ytPlayer.playVideo();
+          this.animateYouTubeVolume(this.targetVolumePct, FADE_IN_DURATION_MS);
+        }
+      } catch {
+        // Handled by unlockWithGesture / Web Audio fallback
+      }
+    }
+
+    if (this.ctx && this.masterGain) {
+      if (this.ctx.state === 'suspended' && this.userUnlocked) {
+        void this.ctx.resume();
+      }
+      this.rampWebAudioGain(
+        this.muted ? 0.0001 : this.getTargetWebGain(),
+        FADE_IN_DURATION_MS / 1000,
+      );
+    }
+
+    if (this.fallbackTimer) window.clearTimeout(this.fallbackTimer);
+    this.fallbackTimer = window.setTimeout(() => {
+      if (this.active && !this.ytPlaying && !this.muted) {
+        this.startWebAudioFallback();
+      }
+    }, forceFromGesture ? 600 : 1800);
+  }
+
+  public unlockWithGesture() {
+    this.userUnlocked = true;
+    if (!this.active || this.muted) return;
+
+    this.mountYouTubePlayer();
+
+    if (this.ytReady && this.ytPlayer && !this.ytPlaying) {
+      try {
+        this.ytPlayer.unMute?.();
+        this.ytPlayer.setVolume(Math.round(this.currentYtVol || 1));
+        this.ytPlayer.playVideo();
+        this.animateYouTubeVolume(this.targetVolumePct, FADE_IN_DURATION_MS);
+      } catch {
+        // Fallback handles restricted YT environments
+      }
+    }
+
+    if (!this.ytPlaying) {
+      if (!this.ctx) {
+        this.startWebAudioFallback();
+      }
+      if (this.ctx) {
+        if (this.ctx.state === 'suspended') {
+          void this.ctx.resume().then(() => {
+            if (this.active && !this.muted && this.masterGain) {
+              this.rampWebAudioGain(
+                this.getTargetWebGain(),
+                FADE_IN_DURATION_MS / 1000,
+              );
+            }
+          });
+        } else if (this.masterGain) {
+          this.rampWebAudioGain(
+            this.getTargetWebGain(),
+            FADE_IN_DURATION_MS / 1000,
+          );
+        }
+      }
+    }
+  }
+
+  public stop() {
+    if (!this.active && this.fadingOut) return;
+
+    this.active = false;
+    this.fadingOut = true;
+
+    if (this.fallbackTimer) {
+      window.clearTimeout(this.fallbackTimer);
+      this.fallbackTimer = null;
+    }
+
+    if (this.ytPlayer && this.ytPlaying) {
+      this.animateYouTubeVolume(0, FADE_OUT_DURATION_MS, () => {
+        if (!this.active && this.ytPlayer) {
+          try {
+            this.ytPlayer.pauseVideo();
+          } catch {
+            // Ignore cleanup errors
+          }
+          this.ytPlaying = false;
+        }
+      });
+    } else if (this.ytPlayer) {
+      try {
+        this.ytPlayer.setVolume(0);
+        this.ytPlayer.pauseVideo();
+      } catch {
+        // Ignore
+      }
+      this.ytPlaying = false;
+      this.currentYtVol = 0;
+    }
+
+    if (this.ctx && this.masterGain) {
+      this.rampWebAudioGain(0.0001, FADE_OUT_DURATION_MS / 1000);
+
+      if (this.cleanupTimer) window.clearTimeout(this.cleanupTimer);
+      this.cleanupTimer = window.setTimeout(() => {
+        if (this.active) return;
+        this.fadingOut = false;
+        if (this.schedulerTimer) {
+          window.clearInterval(this.schedulerTimer);
+          this.schedulerTimer = null;
+        }
+        const closingCtx = this.ctx;
+        this.ctx = null;
+        this.masterGain = null;
+        if (closingCtx) {
+          void closingCtx.close().catch(() => {});
+        }
+      }, FADE_OUT_DURATION_MS + 150);
+    } else {
+      this.fadingOut = false;
+    }
+  }
+
+  public isPlayingAudible(): boolean {
+    return this.active && !this.muted && (this.ytPlaying || (this.ctx?.state === 'running'));
+  }
+
+  private animateYouTubeVolume(
+    targetVol: number,
+    durationMs: number,
+    onDone?: () => void,
+  ) {
+    if (this.ytFadeRafId !== null) {
+      cancelAnimationFrame(this.ytFadeRafId);
+      this.ytFadeRafId = null;
+    }
+
+    const startVol = this.currentYtVol;
+    const startTime = performance.now();
+
+    const step = (now: number) => {
+      const elapsed = now - startTime;
+      const progress = Math.min(1, elapsed / Math.max(1, durationMs));
+      const eased = easeInOutSine(progress);
+      this.currentYtVol = startVol + (targetVol - startVol) * eased;
+
+      if (this.ytPlayer && this.ytReady) {
+        try {
+          this.ytPlayer.setVolume(Math.round(this.currentYtVol));
+        } catch {
+          // Ignore
+        }
+      }
+
+      if (progress < 1) {
+        this.ytFadeRafId = requestAnimationFrame(step);
+      } else {
+        this.ytFadeRafId = null;
+        this.currentYtVol = targetVol;
+        if (targetVol === 0) {
+          this.fadingOut = false;
+        }
+        if (onDone) onDone();
+      }
+    };
+
+    this.ytFadeRafId = requestAnimationFrame(step);
+  }
+
+  private rampWebAudioGain(targetGain: number, durationSec: number) {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    try {
+      this.masterGain.gain.cancelScheduledValues(now);
+      const current = Math.max(0.0001, this.masterGain.gain.value);
+      this.masterGain.gain.setValueAtTime(current, now);
+      this.masterGain.gain.linearRampToValueAtTime(
+        Math.max(0.0001, targetGain),
+        now + Math.max(0.05, durationSec),
+      );
+    } catch {
+      // Ignore
+    }
+  }
+
+  private mountYouTubePlayer() {
+    if (typeof window === 'undefined' || this.ytPlayer || !this.hostEl) return;
+
+    const createPlayer = () => {
+      if (!window.YT?.Player || this.ytPlayer || !this.hostEl) return;
+      this.hostEl.innerHTML = '';
+      const host = document.createElement('div');
+      this.hostEl.appendChild(host);
+
+      this.ytPlayer = new window.YT.Player(host, {
+        height: 112,
+        width: 200,
+        videoId: TARGET_VIDEO_ID,
+        playerVars: {
+          autoplay: 1,
+          controls: 0,
+          disablekb: 1,
+          fs: 0,
+          loop: 1,
+          playlist: TARGET_VIDEO_ID,
+          modestbranding: 1,
+          playsinline: 1,
+          rel: 0,
+          origin: window.location.origin,
+          enablejsapi: 1,
+        },
+        events: {
+          onReady: (e) => {
+            this.ytReady = true;
+            this.currentYtVol = 0;
+            try {
+              const iframe = e.target.getIframe?.();
+              if (iframe) {
+                iframe.setAttribute(
+                  'allow',
+                  'autoplay; encrypted-media; picture-in-picture',
+                );
+              }
+            } catch {
+              // Ignore
+            }
+            e.target.setVolume(0);
+            if (this.active && !this.muted) {
+              if (this.userUnlocked) {
+                e.target.unMute?.();
+              }
+              e.target.playVideo();
+            } else {
+              e.target.pauseVideo();
+            }
+          },
+          onStateChange: (e) => {
+            const playingCode = window.YT?.PlayerState?.PLAYING ?? 1;
+            if (e.data === playingCode) {
+              if (!this.active) {
+                e.target.setVolume(0);
+                e.target.pauseVideo();
+                return;
+              }
+              this.ytPlaying = true;
+              if (!this.muted) {
+                e.target.unMute?.();
+                this.animateYouTubeVolume(
+                  this.targetVolumePct,
+                  FADE_IN_DURATION_MS,
+                );
+              }
+              this.stopWebAudioFallbackSlowly();
+            } else if (e.data === 2 || e.data === 0) {
+              this.ytPlaying = false;
+            }
+          },
+          onError: () => {
+            this.ytPlaying = false;
+            if (this.active && !this.muted) {
+              this.startWebAudioFallback();
+            }
+          },
+        },
+      });
+    };
+
+    if (window.YT?.Player) {
+      createPlayer();
+      return;
+    }
+
+    const prevReady = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      if (prevReady) prevReady();
+      createPlayer();
+    };
+
+    if (!document.getElementById('yt-iframe-api-script')) {
+      const script = document.createElement('script');
+      script.id = 'yt-iframe-api-script';
+      script.src = 'https://www.youtube.com/iframe_api';
+      script.async = true;
+      script.onerror = () => {
+        if (this.active && !this.muted) this.startWebAudioFallback();
+      };
+      document.head.appendChild(script);
+    }
+  }
+
+  private stopWebAudioFallbackSlowly() {
+    if (this.ctx && this.masterGain) {
+      this.rampWebAudioGain(0.0001, 1.0);
+      window.setTimeout(() => {
+        if (this.ytPlaying && this.ctx) {
+          if (this.schedulerTimer) {
+            window.clearInterval(this.schedulerTimer);
+            this.schedulerTimer = null;
+          }
+          const oldCtx = this.ctx;
+          this.ctx = null;
+          this.masterGain = null;
+          void oldCtx.close().catch(() => {});
+        }
+      }, 1100);
+    }
+  }
+
+  private createReverbBuffer(ctx: AudioContext): AudioBuffer {
+    const rate = ctx.sampleRate;
+    const length = Math.floor(rate * 3.4);
+    const impulse = ctx.createBuffer(2, length, rate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = impulse.getChannelData(ch);
+      for (let i = 0; i < length; i++) {
+        const decay = Math.pow(1 - i / length, 2.5);
+        data[i] = (Math.random() * 2 - 1) * decay * 0.4;
+      }
+    }
+    return impulse;
+  }
+
+  private startWebAudioFallback() {
+    if (!this.active || this.muted || this.ctx || typeof window === 'undefined') return;
+
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const ctx = new AudioCtx();
+    this.ctx = ctx;
+
+    const master = ctx.createGain();
+    master.gain.setValueAtTime(0.0001, ctx.currentTime);
+    master.connect(ctx.destination);
+    this.masterGain = master;
+
+    if (ctx.state === 'running') {
+      this.rampWebAudioGain(this.getTargetWebGain(), FADE_IN_DURATION_MS / 1000);
+    } else if (this.userUnlocked) {
+      void ctx.resume().then(() => {
+        if (this.active && !this.muted && this.masterGain) {
+          this.rampWebAudioGain(
+            this.getTargetWebGain(),
+            FADE_IN_DURATION_MS / 1000,
+          );
+        }
+      });
+    }
+
+    const reverb = ctx.createConvolver();
+    reverb.buffer = this.createReverbBuffer(ctx);
+    const reverbGain = ctx.createGain();
+    reverbGain.gain.value = 0.5;
+    reverb.connect(reverbGain);
+    reverbGain.connect(master);
+
+    const dryBus = ctx.createGain();
+    dryBus.gain.value = 0.55;
+    dryBus.connect(master);
+
+    const padFilter = ctx.createBiquadFilter();
+    padFilter.type = 'lowpass';
+    padFilter.frequency.value = 980;
+    padFilter.Q.value = 0.6;
+    padFilter.connect(dryBus);
+    padFilter.connect(reverb);
+
+    // Calm atmospheric D-major/B-minor progression suited for focused 3D simulation
+    const chords = [
+      { bass: 73.42, pad: [146.83, 220.0, 277.18, 369.99], bell: 554.37 },
+      { bass: 61.74, pad: [123.47, 185.0, 220.0, 293.66], bell: 493.88 },
+      { bass: 98.0, pad: [196.0, 246.94, 293.66, 369.99], bell: 587.33 },
+      { bass: 110.0, pad: [164.81, 220.0, 277.18, 329.63], bell: 659.25 },
+    ];
+
+    const stepMs = 420;
+    this.stepIdx = 0;
+
+    const triggerStep = () => {
+      if (!this.active && !this.fadingOut) return;
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      const now = this.ctx.currentTime;
+      const barStep = this.stepIdx % 16;
+      const chord = chords[Math.floor(this.stepIdx / 16) % chords.length];
+
+      if (barStep === 0) {
+        const sub = this.ctx.createOscillator();
+        const subG = this.ctx.createGain();
+        sub.type = 'sine';
+        sub.frequency.setValueAtTime(chord.bass, now);
+        subG.gain.setValueAtTime(0.0001, now);
+        subG.gain.linearRampToValueAtTime(0.26, now + 0.5);
+        subG.gain.exponentialRampToValueAtTime(0.001, now + 6.4);
+        sub.connect(subG);
+        subG.connect(dryBus);
+        sub.start(now);
+        sub.stop(now + 6.6);
+
+        chord.pad.forEach((freq, idx) => {
+          if (!this.ctx) return;
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, now);
+          osc.detune.setValueAtTime(idx % 2 === 0 ? -3 : 3, now);
+          g.gain.setValueAtTime(0.0001, now);
+          g.gain.linearRampToValueAtTime(0.1, now + 1.2);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 6.6);
+          osc.connect(g);
+          g.connect(padFilter);
+          osc.start(now);
+          osc.stop(now + 6.8);
+        });
+      }
+
+      if (barStep === 8) {
+        const chime = this.ctx.createOscillator();
+        const chimeG = this.ctx.createGain();
+        chime.type = 'sine';
+        chime.frequency.setValueAtTime(chord.bell, now);
+        chimeG.gain.setValueAtTime(0.0001, now);
+        chimeG.gain.linearRampToValueAtTime(0.055, now + 0.08);
+        chimeG.gain.exponentialRampToValueAtTime(0.0008, now + 2.8);
+        chime.connect(chimeG);
+        chimeG.connect(reverb);
+        chime.start(now);
+        chime.stop(now + 2.9);
+      }
+
+      this.stepIdx++;
+    };
+
+    triggerStep();
+    this.schedulerTimer = window.setInterval(triggerStep, stepMs);
+  }
+}
+
+export const simulationSoundtrack = new SimulationAmbientSoundtrack();
