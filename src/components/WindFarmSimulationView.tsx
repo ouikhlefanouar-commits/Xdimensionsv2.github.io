@@ -37,14 +37,17 @@ import {
   MOROCCO_WIND_SITES,
   PDF_CHAIN_PARAMS,
   TURBINE_SPECS,
+  WIND_FAULTS,
   WIND_TURBINE_COUNT,
   WindEnvironment,
+  WindFaultId,
   buildCpFamilyCurves,
   buildPowerCurveSeries,
   computeGsapChain,
   evaluateWindFarm,
 } from '../simulation/windPhysics';
 import { OuipannelsLogo } from './OuipannelsLogo';
+import { WindDiagnosticsAndCurve } from './WindDiagnosticsAndCurve';
 
 interface WindFarmSimulationViewProps {
   lang: Language;
@@ -250,6 +253,7 @@ export const WindFarmSimulationView: React.FC<WindFarmSimulationViewProps> = ({
   const [activeTab, setActiveTab] = useState<WindDockTab>('controls');
   const [selectedTurbineIdx, setSelectedTurbineIdx] = useState<number>(2);
   const [isolateSelected, setIsolateSelected] = useState<boolean>(false);
+  const [activeFault, setActiveFault] = useState<WindFaultId>('none');
   const [hoverInfo, setHoverInfo] = useState<WindSceneHoverPayload>({
     turbineIndex: null,
     x: 0,
@@ -260,7 +264,7 @@ export const WindFarmSimulationView: React.FC<WindFarmSimulationViewProps> = ({
   const activeBaseSpeed = environment === 'offshore' ? offshoreSpeedMs : onshoreSpeedMs;
 
   const [farmState, setFarmState] = useState(() =>
-    evaluateWindFarm('offshore', 10.8, 35, 0, true, 0, 2),
+    evaluateWindFarm('offshore', 10.8, 35, 0, true, 0, 2, 'none'),
   );
   const [chainTick, setChainTick] = useState(0);
 
@@ -275,6 +279,7 @@ export const WindFarmSimulationView: React.FC<WindFarmSimulationViewProps> = ({
     turbulenceOn,
     selectedTurbineIdx,
     isolateSelected,
+    activeFault,
   });
   configRef.current = {
     environment,
@@ -287,6 +292,7 @@ export const WindFarmSimulationView: React.FC<WindFarmSimulationViewProps> = ({
     turbulenceOn,
     selectedTurbineIdx,
     isolateSelected,
+    activeFault,
   };
 
   // Mount Three.js 11-Turbine Wind Farm once
@@ -331,12 +337,49 @@ export const WindFarmSimulationView: React.FC<WindFarmSimulationViewProps> = ({
     };
   }, []);
 
-  // Live aerodynamic & electrical simulation loop
+  // Dismiss floating turbine hover tooltip immediately when scrolling, zooming, blurring, or leaving the 3D canvas
   useEffect(() => {
+    const clearHover = () => {
+      setHoverInfo((prev) =>
+        prev.turbineIndex !== null ? { turbineIndex: null, x: 0, y: 0 } : prev,
+      );
+    };
+    const handleDocPointerMove = (e: PointerEvent) => {
+      const target = e.target;
+      const mount = canvasMountRef.current;
+      if (
+        !(target instanceof HTMLCanvasElement) ||
+        !mount ||
+        !mount.contains(target)
+      ) {
+        clearHover();
+      }
+    };
+    const handleVisibility = () => {
+      if (document.hidden) clearHover();
+    };
+    window.addEventListener('scroll', clearHover, { capture: true, passive: true });
+    window.addEventListener('wheel', clearHover, { capture: true, passive: true });
+    window.addEventListener('blur', clearHover);
+    document.addEventListener('visibilitychange', handleVisibility);
+    document.addEventListener('pointermove', handleDocPointerMove, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', clearHover, true);
+      window.removeEventListener('wheel', clearHover, true);
+      window.removeEventListener('blur', clearHover);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      document.removeEventListener('pointermove', handleDocPointerMove);
+    };
+  }, []);
+
+  // Live aerodynamic & electrical simulation loop — native requestAnimationFrame (90 Hz+ synced)
+  useEffect(() => {
+    let rafId = 0;
     let lastPerf = performance.now();
-    const timer = window.setInterval(() => {
-      const now = performance.now();
-      const dt = Math.min((now - lastPerf) / 1000, 0.1);
+    let lastUiCommit = 0;
+
+    const tick = (now: number) => {
+      const dt = Math.min(Math.max(0, (now - lastPerf) / 1000), 0.05);
       lastPerf = now;
 
       const cfg = configRef.current;
@@ -354,6 +397,7 @@ export const WindFarmSimulationView: React.FC<WindFarmSimulationViewProps> = ({
         cfg.turbulenceOn,
         simTimeRef.current,
         cfg.betaDeg,
+        cfg.activeFault,
       );
 
       sceneRef.current?.updateLiveState({
@@ -365,11 +409,17 @@ export const WindFarmSimulationView: React.FC<WindFarmSimulationViewProps> = ({
         isPlaying: cfg.isPlaying,
       });
 
-      setFarmState(nextFarm);
-      setChainTick((t) => (t + 1) % 10000);
-    }, 90);
+      if (now - lastUiCommit >= 55) {
+        lastUiCommit = now;
+        setFarmState(nextFarm);
+        setChainTick((t) => (t + 1) % 10000);
+      }
 
-    return () => window.clearInterval(timer);
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
   }, []);
 
   // Keyboard shortcuts
@@ -413,8 +463,34 @@ export const WindFarmSimulationView: React.FC<WindFarmSimulationViewProps> = ({
   );
 
   const powerCurvePts = useMemo(
-    () => buildPowerCurveSeries(farmState.ratedTurbineMw, farmState.airDensityKgM3, betaDeg),
-    [farmState.ratedTurbineMw, farmState.airDensityKgM3, betaDeg],
+    () =>
+      buildPowerCurveSeries(
+        farmState.ratedTurbineMw,
+        farmState.airDensityKgM3,
+        betaDeg,
+        activeFault,
+      ),
+    [farmState.ratedTurbineMw, farmState.airDensityKgM3, betaDeg, activeFault],
+  );
+
+  const activeFaultSpec = useMemo(
+    () => WIND_FAULTS.find((f) => f.id === activeFault) || WIND_FAULTS[0],
+    [activeFault],
+  );
+
+  const nominalFarmPowerMw = useMemo(
+    () =>
+      evaluateWindFarm(
+        environment,
+        activeBaseSpeed,
+        windDirDeg,
+        0,
+        false,
+        0,
+        betaDeg,
+        'none',
+      ).totalPowerMw,
+    [environment, activeBaseSpeed, windDirDeg, betaDeg],
   );
 
   const curveSvg = useMemo(() => {
@@ -541,6 +617,7 @@ export const WindFarmSimulationView: React.FC<WindFarmSimulationViewProps> = ({
     setBetaDeg(2);
     setMpptEnabled(true);
     setGsapMode('loaded');
+    setActiveFault('none');
     setIsolateSelected(false);
     setTurbulenceOn(true);
     setShowStreamlines(true);
@@ -1384,6 +1461,18 @@ export const WindFarmSimulationView: React.FC<WindFarmSimulationViewProps> = ({
               <span>{c.backTo3D}</span>
             </button>
           </div>
+
+          {/* 0. Live Diagnostics & Fault-Aware Power Curve (Matching Lab 03) */}
+          <WindDiagnosticsAndCurve
+            lang={lang}
+            farmState={farmState}
+            nominalFarmPowerMw={nominalFarmPowerMw}
+            betaDeg={betaDeg}
+            vdcV={chainState.vdcV * activeFaultSpec.vdcFactor}
+            activeFault={activeFault}
+            onSelectFault={setActiveFault}
+            onClearFaults={() => setActiveFault('none')}
+          />
 
           {/* 1. Interactive 4-Stage PDF Wind Chain Block Diagram */}
           <div className="space-y-5">

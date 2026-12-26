@@ -6,7 +6,6 @@ import { SolarPanelModelSpec, SystemFaultId } from '../simulation/panelModels';
 import {
   FIELD_COLS,
   FIELD_PANEL_COUNT,
-  FIELD_ROWS,
   FieldSimulationResult,
   PanelWeatherState,
 } from '../simulation/pvPhysics';
@@ -385,6 +384,8 @@ export class SolarSceneManager {
     this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
     this.renderer.domElement.addEventListener('pointerup', this.handlePointerUp);
     this.renderer.domElement.addEventListener('pointermove', this.handlePointerMove);
+    this.renderer.domElement.addEventListener('pointerleave', this.handlePointerLeave);
+    this.renderer.domElement.addEventListener('pointercancel', this.handlePointerLeave);
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
 
     this.tick();
@@ -1128,8 +1129,19 @@ export class SolarSceneManager {
     this.renderer.setSize(w, h);
   };
 
+  private clearHover = () => {
+    this.lastHover = 0;
+    this.renderer.domElement.style.cursor = 'grab';
+    this.onHoverInfo({ x: 0, y: 0, kind: null });
+  };
+
+  private handlePointerLeave = () => {
+    this.clearHover();
+  };
+
   private handlePointerDown = (e: PointerEvent) => {
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
+    this.clearHover();
   };
 
   private handlePointerUp = (e: PointerEvent) => {
@@ -1168,10 +1180,21 @@ export class SolarSceneManager {
 
   private lastHover = 0;
   private handlePointerMove = (e: PointerEvent) => {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (
+      rect.width <= 0 ||
+      rect.height <= 0 ||
+      e.clientX < rect.left ||
+      e.clientX > rect.right ||
+      e.clientY < rect.top ||
+      e.clientY > rect.bottom
+    ) {
+      this.clearHover();
+      return;
+    }
     const now = performance.now();
     if (now - this.lastHover < 45) return;
     this.lastHover = now;
-    const rect = this.renderer.domElement.getBoundingClientRect();
     this.pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     this.pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointer, this.camera);
@@ -1573,9 +1596,12 @@ export class SolarSceneManager {
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     window.removeEventListener('resize', this.handleResize);
+    this.clearHover();
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     this.renderer.domElement.removeEventListener('pointerup', this.handlePointerUp);
     this.renderer.domElement.removeEventListener('pointermove', this.handlePointerMove);
+    this.renderer.domElement.removeEventListener('pointerleave', this.handlePointerLeave);
+    this.renderer.domElement.removeEventListener('pointercancel', this.handlePointerLeave);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
     this.controls.dispose();
     this.scene.traverse((obj) => {

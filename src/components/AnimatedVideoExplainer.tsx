@@ -79,10 +79,16 @@ export const AnimatedVideoExplainer: React.FC<AnimatedVideoExplainerProps> = ({
 
   useEffect(() => {
     if (!playing) return;
-    const anim = window.setInterval(() => {
-      setPhase((p) => (p + 0.04) % (Math.PI * 2));
-    }, 35);
-    return () => window.clearInterval(anim);
+    let rafId = 0;
+    let lastPerf = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0, (now - lastPerf) / 1000));
+      lastPerf = now;
+      setPhase((p) => (p + dt * 1.15) % (Math.PI * 2));
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
   }, [playing]);
 
   useEffect(() => {

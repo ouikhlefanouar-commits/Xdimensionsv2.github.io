@@ -1169,3 +1169,112 @@ export function computeAgriculturePumpingSizing(
   };
 }
 
+export interface SolarRoiYearPoint {
+  year: number;
+  cumulativeSavingsMad: number;
+  cumulativeNetMad: number;
+  annualSavingsMad: number;
+}
+
+export interface SolarRoiInput {
+  purpose: 'home' | 'agriculture';
+  arrayKw: number;
+  batteryKwh: number;
+  annualSavingsYear1Mad: number;
+  customCapexMad?: number | null;
+}
+
+export interface SolarRoiResult {
+  estimatedCapexMad: number;
+  usingCustomCapex: boolean;
+  annualSavingsYear1Mad: number;
+  annualOmYear1Mad: number;
+  netAnnualYear1Mad: number;
+  paybackYears: number | null; // null if never pays back within 25 yrs or 0 savings
+  net25YearProfitMad: number;
+  total25YearSavingsMad: number;
+  roiPct25Yr: number;
+  series: SolarRoiYearPoint[];
+}
+
+export function computeSolarRoi(input: SolarRoiInput): SolarRoiResult {
+  const kw = Math.max(0, Number.isFinite(input.arrayKw) ? input.arrayKw : 0);
+  const batKwh = Math.max(0, Number.isFinite(input.batteryKwh) ? input.batteryKwh : 0);
+  const yr1Savings = Math.max(
+    0,
+    Number.isFinite(input.annualSavingsYear1Mad) ? input.annualSavingsYear1Mad : 0,
+  );
+
+  // Realistic Morocco turnkey installed benchmarks (MAD):
+  // Home PV + hybrid inverter + mounting ~9,500 MAD/kWp
+  // Agriculture PV + MPPT VFD + galvanized rack ~10,200 MAD/kWp
+  // Optional 48V LiFePO4 battery ~3,100 MAD/kWh
+  const costPerKw = input.purpose === 'agriculture' ? 10200 : 9500;
+  const benchmarkCapex = Math.round(kw * costPerKw + batKwh * 3100);
+  const usingCustomCapex =
+    input.customCapexMad !== null &&
+    input.customCapexMad !== undefined &&
+    Number.isFinite(input.customCapexMad) &&
+    input.customCapexMad >= 0;
+  const estimatedCapexMad = usingCustomCapex
+    ? Math.round(input.customCapexMad as number)
+    : benchmarkCapex;
+
+  const annualOmYear1Mad = Math.round(estimatedCapexMad * 0.012);
+  const netAnnualYear1Mad = yr1Savings - annualOmYear1Mad;
+
+  const degradation = 0.0055; // 0.55%/yr module degradation
+  const tariffEscalation = 0.03; // 3%/yr ONEE / diesel inflation
+  const omEscalation = 0.02;
+
+  const series: SolarRoiYearPoint[] = [
+    {
+      year: 0,
+      cumulativeSavingsMad: 0,
+      cumulativeNetMad: -estimatedCapexMad,
+      annualSavingsMad: 0,
+    },
+  ];
+
+  let cumSavings = 0;
+  let cumNet = -estimatedCapexMad;
+  let paybackYears: number | null = estimatedCapexMad === 0 ? 0 : null;
+
+  for (let yr = 1; yr <= 25; yr++) {
+    const prodFactor = Math.pow(1 - degradation, yr - 1);
+    const priceFactor = Math.pow(1 + tariffEscalation, yr - 1);
+    const omYr = annualOmYear1Mad * Math.pow(1 + omEscalation, yr - 1);
+    const savYr = yr1Savings * prodFactor * priceFactor;
+    const prevNet = cumNet;
+    cumSavings += savYr;
+    cumNet += savYr - omYr;
+
+    if (paybackYears === null && cumNet >= 0 && cumNet > prevNet) {
+      const fraction = Math.max(0, Math.min(1, -prevNet / (cumNet - prevNet)));
+      paybackYears = Math.round((yr - 1 + fraction) * 10) / 10;
+    }
+
+    series.push({
+      year: yr,
+      cumulativeSavingsMad: Math.round(cumSavings),
+      cumulativeNetMad: Math.round(cumNet),
+      annualSavingsMad: Math.round(savYr),
+    });
+  }
+
+  const roiPct25Yr =
+    estimatedCapexMad > 0 ? Math.round((cumNet / estimatedCapexMad) * 100) : 0;
+
+  return {
+    estimatedCapexMad,
+    usingCustomCapex,
+    annualSavingsYear1Mad: Math.round(yr1Savings),
+    annualOmYear1Mad,
+    netAnnualYear1Mad: Math.round(netAnnualYear1Mad),
+    paybackYears,
+    net25YearProfitMad: Math.round(cumNet),
+    total25YearSavingsMad: Math.round(cumSavings),
+    roiPct25Yr,
+    series,
+  };
+}

@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   BatteryCharging,
@@ -12,15 +13,20 @@ import {
   Home,
   Instagram,
   MapPin,
-  Presentation,
   RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Sun,
   Zap,
 } from 'lucide-react';
 import { Language } from '../i18n/translations';
-import { SolarPanelModelSpec, SystemFaultId } from '../simulation/panelModels';
+import {
+  SYSTEM_FAULTS,
+  SolarPanelModelSpec,
+  SystemFaultId,
+} from '../simulation/panelModels';
 import { CameraFocusId } from '../simulation/presentationData';
 import {
   ConverterState,
@@ -28,6 +34,8 @@ import {
   FieldSimulationResult,
   TelemetrySample,
 } from '../simulation/pvPhysics';
+import { MatlabCurvesSuite } from './MatlabCurvesSuite';
+import type { LiveTelemetryPacket } from '../App';
 
 interface MoroccoCitySpec {
   id: string;
@@ -202,6 +210,7 @@ interface SimulationResultsShowcaseProps {
   fieldResult: FieldSimulationResult;
   conv: ConverterState;
   history: TelemetrySample[];
+  liveTelemetryRef?: React.MutableRefObject<LiveTelemetryPacket>;
   selectedModel: SolarPanelModelSpec;
   baseG: number;
   solarHour: number;
@@ -212,6 +221,9 @@ interface SimulationResultsShowcaseProps {
   activeFault: SystemFaultId;
   mpptEffPct: number;
   netBattW: number;
+  manualDuty: number;
+  rLoad: number;
+  onSelectFault: (fault: SystemFaultId) => void;
   onScrollTo3D: () => void;
   onToggleMppt: () => void;
   onToggleSunTracking: () => void;
@@ -221,7 +233,6 @@ interface SimulationResultsShowcaseProps {
   onSelectSolarHour: (hour: number) => void;
   onApplyIrradiance: (g: number) => void;
   onFocusCamera: (focus: CameraFocusId) => void;
-  onOpenPresentation: () => void;
 }
 
 const HOURS_TIMELINE = [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
@@ -233,6 +244,7 @@ export const SimulationResultsShowcase: React.FC<
   fieldResult,
   conv,
   history,
+  liveTelemetryRef,
   selectedModel,
   baseG,
   solarHour,
@@ -243,6 +255,9 @@ export const SimulationResultsShowcase: React.FC<
   activeFault,
   mpptEffPct,
   netBattW,
+  manualDuty,
+  rLoad,
+  onSelectFault,
   onScrollTo3D,
   onToggleMppt,
   onToggleSunTracking,
@@ -252,7 +267,6 @@ export const SimulationResultsShowcase: React.FC<
   onSelectSolarHour,
   onApplyIrradiance,
   onFocusCamera,
-  onOpenPresentation,
 }) => {
   const [selectedCityId, setSelectedCityId] = useState<string>('ouarzazate');
   const [panelScaleCount, setPanelScaleCount] = useState<number>(144);
@@ -260,6 +274,83 @@ export const SimulationResultsShowcase: React.FC<
     useState<FlowNodeId>('mppt');
   const [showFormulaDetail, setShowFormulaDetail] = useState<boolean>(false);
   const [selectedDayId, setSelectedDayId] = useState<string>('tue');
+
+  // Direct DOM refs for 90 Hz / 90 FPS live telemetry & scrolling oscilloscope with zero React re-renders
+  const sparkCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const kwValueRef = useRef<HTMLSpanElement | null>(null);
+  const homesValueRef = useRef<HTMLSpanElement | null>(null);
+  const mpptPctRef = useRef<HTMLDivElement | null>(null);
+  const mpptBarRef = useRef<HTMLDivElement | null>(null);
+  const ringArcRef = useRef<SVGCircleElement | null>(null);
+  const ringPctRef = useRef<HTMLSpanElement | null>(null);
+  const ringFieldRef = useRef<HTMLSpanElement | null>(null);
+  const diagLossKwRef = useRef<HTMLDivElement | null>(null);
+  const diagLossPctRef = useRef<HTMLDivElement | null>(null);
+  const diagTempRef = useRef<HTMLDivElement | null>(null);
+  const diagSocRef = useRef<HTMLDivElement | null>(null);
+  const diagBattTempRef = useRef<HTMLSpanElement | null>(null);
+
+  // Fallback snapshot ref if liveTelemetryRef is ever omitted
+  const fallbackPropsRef = useRef({
+    kw: fieldResult.totalActualPower / 1000,
+    idealKw: Math.max(0.1, fieldResult.totalIdealPower / 1000),
+    homes: Math.max(0, fieldResult.totalActualPower / 420),
+    mpptPct: mpptEffPct,
+    captureRatio: Math.min(
+      1,
+      Math.max(
+        0,
+        fieldResult.totalActualPower /
+          Math.max(1, selectedModel.stcWatts * FIELD_PANEL_COUNT),
+      ),
+    ),
+    maxTempC: fieldResult.maxFieldCellTemp,
+    batterySoc: conv.batterySoc,
+    batteryTempC: conv.batteryTempC,
+    powerLossKw:
+      Math.max(0, fieldResult.totalIdealPower - fieldResult.totalActualPower) /
+      1000,
+    powerLossPct:
+      fieldResult.totalIdealPower > 0
+        ? (Math.max(
+            0,
+            fieldResult.totalIdealPower - fieldResult.totalActualPower,
+          ) /
+            fieldResult.totalIdealPower) *
+          100
+        : 0,
+    mpptEnabled,
+  });
+  fallbackPropsRef.current = {
+    kw: fieldResult.totalActualPower / 1000,
+    idealKw: Math.max(0.1, fieldResult.totalIdealPower / 1000),
+    homes: Math.max(0, fieldResult.totalActualPower / 420),
+    mpptPct: mpptEffPct,
+    captureRatio: Math.min(
+      1,
+      Math.max(
+        0,
+        fieldResult.totalActualPower /
+          Math.max(1, selectedModel.stcWatts * FIELD_PANEL_COUNT),
+      ),
+    ),
+    maxTempC: fieldResult.maxFieldCellTemp,
+    batterySoc: conv.batterySoc,
+    batteryTempC: conv.batteryTempC,
+    powerLossKw:
+      Math.max(0, fieldResult.totalIdealPower - fieldResult.totalActualPower) /
+      1000,
+    powerLossPct:
+      fieldResult.totalIdealPower > 0
+        ? (Math.max(
+            0,
+            fieldResult.totalIdealPower - fieldResult.totalActualPower,
+          ) /
+            fieldResult.totalIdealPower) *
+          100
+        : 0,
+    mpptEnabled,
+  };
 
   const city =
     MOROCCO_CITIES.find((c) => c.id === selectedCityId) || MOROCCO_CITIES[0];
@@ -278,7 +369,11 @@ export const SimulationResultsShowcase: React.FC<
   // Proportional Morocco annual estimator scaled by live capture efficiency
   const liveCaptureRatio = Math.min(
     1,
-    Math.max(0.2, fieldResult.totalActualPower / Math.max(1, selectedModel.stcWatts * FIELD_PANEL_COUNT)),
+    Math.max(
+      0,
+      fieldResult.totalActualPower /
+        Math.max(1, selectedModel.stcWatts * FIELD_PANEL_COUNT),
+    ),
   );
   const siteKwPeak = (panelScaleCount * selectedModel.stcWatts) / 1000;
   const performanceRatio =
@@ -312,23 +407,232 @@ export const SimulationResultsShowcase: React.FC<
   const pctWeatherLoss = Math.round((envShadeLossW / totalBudget) * 100);
   const pctMpptLoss = Math.max(0, 100 - pctLoad - pctBatt - pctWeatherLoss);
 
-  // Mini SVG sparkline points from live history
-  const sparkPath = useMemo(() => {
-    const pts = history.slice(-36);
-    if (pts.length < 2) return 'M 0 28 L 120 24 L 240 20';
-    const maxP = Math.max(
-      1000,
-      ...pts.map((s) => s.Pfield || s.Ppv * FIELD_PANEL_COUNT),
-    );
-    return pts
-      .map((s, idx) => {
-        const x = (idx / (pts.length - 1)) * 240;
-        const val = s.Pfield || s.Ppv * FIELD_PANEL_COUNT;
-        const y = 34 - Math.min(1, Math.max(0, val / maxP)) * 28;
-        return `${idx === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
-      })
-      .join(' ');
-  }, [history]);
+  // Native 90 Hz / display-refresh oscilloscope canvas + smoothed live DOM readouts
+  useEffect(() => {
+    const canvas = sparkCanvasRef.current;
+    const ctx = canvas ? canvas.getContext('2d') : null;
+    let rafId = 0;
+    let lastNow = performance.now();
+    let samplePhase = 0;
+
+    // Seed scrolling ring buffer with initial history or current output
+    const BUFFER_LEN = 140;
+    const initVal = liveTelemetryRef?.current.kw ?? fallbackPropsRef.current.kw;
+    const initIdeal = liveTelemetryRef?.current.idealKw ?? fallbackPropsRef.current.idealKw;
+    const actualBuf = new Float32Array(BUFFER_LEN);
+    const idealBuf = new Float32Array(BUFFER_LEN);
+    actualBuf.fill(initVal);
+    idealBuf.fill(initIdeal);
+    if (history.length > 2) {
+      const slice = history.slice(-BUFFER_LEN);
+      for (let i = 0; i < BUFFER_LEN; i += 1) {
+        const srcIdx = Math.floor((i / BUFFER_LEN) * slice.length);
+        const s = slice[Math.min(slice.length - 1, srcIdx)];
+        actualBuf[i] = (s.Pfield || s.Ppv * FIELD_PANEL_COUNT) / 1000;
+        idealBuf[i] = Math.max(actualBuf[i], initIdeal);
+      }
+    }
+
+    let sKw = initVal;
+    let sHomes = liveTelemetryRef?.current.homes ?? fallbackPropsRef.current.homes;
+    let sMppt = liveTelemetryRef?.current.mpptPct ?? fallbackPropsRef.current.mpptPct;
+    let sCap = liveTelemetryRef?.current.captureRatio ?? fallbackPropsRef.current.captureRatio;
+    let sLossKw = liveTelemetryRef?.current.powerLossKw ?? fallbackPropsRef.current.powerLossKw;
+    let sLossPct = liveTelemetryRef?.current.powerLossPct ?? fallbackPropsRef.current.powerLossPct;
+    let sTemp = liveTelemetryRef?.current.maxTempC ?? fallbackPropsRef.current.maxTempC;
+    let sSoc = liveTelemetryRef?.current.batterySoc ?? fallbackPropsRef.current.batterySoc;
+    let sBattTemp = liveTelemetryRef?.current.batteryTempC ?? fallbackPropsRef.current.batteryTempC;
+
+    const resizeCanvas = () => {
+      if (!canvas) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const nextW = Math.round(rect.width * dpr);
+        const nextH = Math.round(rect.height * dpr);
+        if (canvas.width !== nextW || canvas.height !== nextH) {
+          canvas.width = nextW;
+          canvas.height = nextH;
+        }
+      }
+    };
+    resizeCanvas();
+    const ro = typeof ResizeObserver !== 'undefined' && canvas
+      ? new ResizeObserver(resizeCanvas)
+      : null;
+    if (ro && canvas) ro.observe(canvas);
+
+    const frame = (now: number) => {
+      const dt = Math.min(Math.max(0.001, (now - lastNow) / 1000), 0.05);
+      lastNow = now;
+      const alpha = 1 - Math.exp(-dt * 12);
+
+      const src = liveTelemetryRef?.current || fallbackPropsRef.current;
+      const isPlayingNow = liveTelemetryRef ? liveTelemetryRef.current.isPlaying : true;
+      const mpptOn = liveTelemetryRef ? liveTelemetryRef.current.mpptEnabled : fallbackPropsRef.current.mpptEnabled;
+
+      sKw += (src.kw - sKw) * alpha;
+      sHomes += (src.homes - sHomes) * alpha;
+      sMppt += (src.mpptPct - sMppt) * alpha;
+      sCap += (src.captureRatio - sCap) * alpha;
+      sLossKw += (src.powerLossKw - sLossKw) * alpha;
+      sLossPct += (src.powerLossPct - sLossPct) * alpha;
+      sTemp += (src.maxTempC - sTemp) * alpha;
+      sSoc += (src.batterySoc - sSoc) * alpha;
+      sBattTemp += (src.batteryTempC - sBattTemp) * alpha;
+
+      // Update numeric DOM nodes smoothly every display frame (zero React overhead)
+      if (kwValueRef.current) {
+        kwValueRef.current.textContent = sKw.toFixed(2);
+      }
+      if (homesValueRef.current) {
+        homesValueRef.current.textContent = String(Math.max(0, Math.round(sHomes)));
+      }
+      if (mpptPctRef.current) {
+        mpptPctRef.current.textContent = `${sMppt.toFixed(1)}%`;
+      }
+      if (mpptBarRef.current) {
+        mpptBarRef.current.style.width = `${Math.min(100, Math.max(3, sMppt)).toFixed(2)}%`;
+      }
+      if (ringArcRef.current) {
+        const arc = (Math.min(100, Math.max(0, sMppt)) / 100) * 301.6;
+        ringArcRef.current.setAttribute('stroke-dasharray', `${arc.toFixed(2)} 301.6`);
+        ringArcRef.current.setAttribute('stroke', mpptOn ? '#C6A75E' : '#9333EA');
+      }
+      if (ringPctRef.current) {
+        ringPctRef.current.textContent = `${sMppt.toFixed(0)}%`;
+      }
+      if (ringFieldRef.current) {
+        ringFieldRef.current.textContent = `${(sCap * 100).toFixed(0)}% field`;
+      }
+      if (diagLossKwRef.current) {
+        diagLossKwRef.current.textContent = `-${sLossKw.toFixed(2)} kW`;
+      }
+      if (diagLossPctRef.current) {
+        diagLossPctRef.current.textContent = `-${sLossPct.toFixed(1)}% vs ideal`;
+      }
+      if (diagTempRef.current) {
+        diagTempRef.current.textContent = `${sTemp.toFixed(1)} °C`;
+      }
+      if (diagSocRef.current) {
+        diagSocRef.current.textContent = `${sSoc.toFixed(1)}% SoC`;
+      }
+      if (diagBattTempRef.current) {
+        diagBattTempRef.current.textContent = `${sBattTemp.toFixed(1)} °C`;
+      }
+
+      // Advance high-DPI scrolling oscilloscope waveform at native 90 Hz
+      if (canvas && ctx && canvas.width > 0 && canvas.height > 0) {
+        const w = canvas.width;
+        const h = canvas.height;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        if (isPlayingNow) {
+          samplePhase += dt;
+          actualBuf.copyWithin(0, 1);
+          idealBuf.copyWithin(0, 1);
+          const rippleScale = mpptOn ? 0.009 : 0.022;
+          const microRipple =
+            sKw > 0.2
+              ? Math.sin(samplePhase * 18.0) * sKw * rippleScale +
+                Math.sin(samplePhase * 43.0) * sKw * (rippleScale * 0.35)
+              : 0;
+          actualBuf[BUFFER_LEN - 1] = Math.max(0, sKw + microRipple);
+          idealBuf[BUFFER_LEN - 1] = Math.max(actualBuf[BUFFER_LEN - 1], src.idealKw);
+        }
+
+        let maxP = 10;
+        for (let i = 0; i < BUFFER_LEN; i += 1) {
+          if (idealBuf[i] > maxP) maxP = idealBuf[i];
+          if (actualBuf[i] > maxP) maxP = actualBuf[i];
+        }
+        const scaleMax = maxP * 1.16;
+        const padY = 5 * dpr;
+        const plotH = h - padY * 2;
+        const toX = (i: number) => (i / (BUFFER_LEN - 1)) * (w - 8 * dpr);
+        const toY = (v: number) =>
+          h - padY - Math.min(1, Math.max(0, v / scaleMax)) * plotH;
+
+        ctx.clearRect(0, 0, w, h);
+
+        // Subtle scope baseline grid
+        ctx.strokeStyle = 'rgba(232,220,200,0.09)';
+        ctx.lineWidth = dpr;
+        ctx.beginPath();
+        for (let r = 1; r <= 2; r += 1) {
+          const gy = (h / 3) * r;
+          ctx.moveTo(0, gy);
+          ctx.lineTo(w, gy);
+        }
+        ctx.stroke();
+
+        // Ideal ceiling dashed trace
+        ctx.save();
+        ctx.setLineDash([4 * dpr, 4 * dpr]);
+        ctx.strokeStyle = 'rgba(232,220,200,0.34)';
+        ctx.lineWidth = 1.2 * dpr;
+        ctx.beginPath();
+        for (let i = 0; i < BUFFER_LEN; i += 1) {
+          const x = toX(i);
+          const y = toY(idealBuf[i]);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.restore();
+
+        // Actual live field output vertical gradient fill
+        const grad = ctx.createLinearGradient(0, 0, 0, h);
+        const traceColor = mpptOn ? '#C6A75E' : '#C084FC';
+        grad.addColorStop(0, mpptOn ? 'rgba(198,167,94,0.36)' : 'rgba(192,132,252,0.36)');
+        grad.addColorStop(1, 'rgba(22,31,52,0)');
+        ctx.beginPath();
+        ctx.moveTo(toX(0), h);
+        for (let i = 0; i < BUFFER_LEN; i += 1) {
+          ctx.lineTo(toX(i), toY(actualBuf[i]));
+        }
+        ctx.lineTo(toX(BUFFER_LEN - 1), h);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        // Actual live field output glowing trace
+        ctx.beginPath();
+        for (let i = 0; i < BUFFER_LEN; i += 1) {
+          const x = toX(i);
+          const y = toY(actualBuf[i]);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = traceColor;
+        ctx.lineWidth = 2.1 * dpr;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        // Glowing leading pulse dot
+        const headX = toX(BUFFER_LEN - 1);
+        const headY = toY(actualBuf[BUFFER_LEN - 1]);
+        const pulse = 3.5 + Math.sin(now * 0.009) * 1.4;
+        ctx.beginPath();
+        ctx.arc(headX, headY, pulse * 1.9 * dpr, 0, Math.PI * 2);
+        ctx.fillStyle = mpptOn ? 'rgba(198,167,94,0.28)' : 'rgba(192,132,252,0.32)';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(headX, headY, 3.1 * dpr, 0, Math.PI * 2);
+        ctx.fillStyle = '#F4ECE0';
+        ctx.fill();
+      }
+
+      rafId = requestAnimationFrame(frame);
+    };
+
+    rafId = requestAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+    };
+  }, [liveTelemetryRef]);
 
   const selectedDay =
     WEEK_RECORDS.find((d) => d.id === selectedDayId) || WEEK_RECORDS[1];
@@ -656,23 +960,14 @@ export const SimulationResultsShowcase: React.FC<
               </div>
 
               <div className="space-y-3">
-                <div className="font-mono tabular-nums text-4xl sm:text-5xl font-semibold text-[#E8DCC8]">
-                  {liveKw.toFixed(1)}
+                <div className="font-mono tabular-nums text-4xl sm:text-5xl font-semibold text-[#E8DCC8] whitespace-nowrap">
+                  <span ref={kwValueRef}>{liveKw.toFixed(2)}</span>
                   <span className="text-xl text-[#C6A75E] ms-1.5">kW</span>
                 </div>
-                <svg
-                  viewBox="0 0 240 40"
-                  className="w-full h-10 overflow-visible"
-                >
-                  <path
-                    d={sparkPath}
-                    fill="none"
-                    stroke="#C6A75E"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
+                <canvas
+                  ref={sparkCanvasRef}
+                  className="w-full h-14 block rounded-lg bg-[#111829]/65 border border-[#C6A75E]/15"
+                />
               </div>
 
               <div className="space-y-2 border-t border-[#E8DCC8]/10 pt-3">
@@ -697,8 +992,8 @@ export const SimulationResultsShowcase: React.FC<
               </div>
 
               <div className="space-y-4">
-                <div className="font-mono tabular-nums text-4xl sm:text-5xl font-semibold text-[#E8DCC8]">
-                  {moroccanHomesPowered}
+                <div className="font-mono tabular-nums text-4xl sm:text-5xl font-semibold text-[#E8DCC8] whitespace-nowrap">
+                  <span ref={homesValueRef}>{moroccanHomesPowered}</span>
                   <span className="text-lg text-[#E8DCC8]/70 ms-2">
                     {lang === 'fr' ? 'foyers' : lang === 'ar' ? 'منزل' : 'homes'}
                   </span>
@@ -749,12 +1044,15 @@ export const SimulationResultsShowcase: React.FC<
               </div>
 
               <div className="space-y-3 w-full">
-                <div className="flex items-baseline justify-between">
-                  <div className="font-mono tabular-nums text-4xl sm:text-5xl font-semibold text-[#1F2A44]">
-                    {mpptEffPct.toFixed(0)}%
+                <div className="flex items-baseline justify-between gap-2 whitespace-nowrap">
+                  <div
+                    ref={mpptPctRef}
+                    className="font-mono tabular-nums text-4xl sm:text-5xl font-semibold text-[#1F2A44] whitespace-nowrap"
+                  >
+                    {mpptEffPct.toFixed(1)}%
                   </div>
                   <span
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold ${
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold shrink-0 whitespace-nowrap ${
                       mpptEnabled
                         ? 'bg-[#1F2A44] text-[#C6A75E]'
                         : 'bg-[#9333EA] text-white'
@@ -765,10 +1063,11 @@ export const SimulationResultsShowcase: React.FC<
                 </div>
                 <div className="w-full h-2.5 rounded-full bg-[#1F2A44]/15 overflow-hidden">
                   <div
-                    className={`h-full transition-all duration-300 ${
+                    ref={mpptBarRef}
+                    className={`h-full ${
                       mpptEnabled ? 'bg-[#1F2A44]' : 'bg-[#9333EA]'
                     }`}
-                    style={{ width: `${Math.min(100, Math.max(4, mpptEffPct))}%` }}
+                    style={{ width: `${Math.min(100, Math.max(3, mpptEffPct))}%` }}
                   />
                 </div>
               </div>
@@ -1480,17 +1779,10 @@ export const SimulationResultsShowcase: React.FC<
           </div>
           <div className="flex flex-wrap items-center gap-3 shrink-0">
             <button
-              onClick={onOpenPresentation}
+              onClick={onScrollTo3D}
               className="px-5 py-3 rounded-xl bg-[#1F2A44] text-[#E8DCC8] hover:bg-[#2A3859] text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors"
             >
-              <Presentation size={15} className="text-[#C6A75E]" />
-              <span>Canva PDF Report</span>
-            </button>
-            <button
-              onClick={onScrollTo3D}
-              className="px-5 py-3 rounded-xl bg-[#E8DCC8] text-[#1F2A44] hover:bg-[#F4ECE0] text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors"
-            >
-              <ArrowUp size={15} />
+              <ArrowUp size={15} className="text-[#C6A75E]" />
               <span>{copy.backTo3D}</span>
             </button>
           </div>
@@ -1578,6 +1870,7 @@ export const SimulationResultsShowcase: React.FC<
                     strokeWidth="10"
                   />
                   <circle
+                    ref={ringArcRef}
                     cx="60"
                     cy="60"
                     r="48"
@@ -1589,23 +1882,367 @@ export const SimulationResultsShowcase: React.FC<
                   />
                 </svg>
                 <div className="absolute inset-0 flex flex-col items-center justify-center">
-                  <span className="font-mono tabular-nums text-3xl font-semibold text-[#E8DCC8]">
+                  <span
+                    ref={ringPctRef}
+                    className="font-mono tabular-nums text-3xl font-semibold text-[#E8DCC8]"
+                  >
                     {mpptEffPct.toFixed(0)}%
                   </span>
-                  <span className="text-[10px] font-mono text-[#C6A75E]">
+                  <span
+                    ref={ringFieldRef}
+                    className="text-[10px] font-mono text-[#C6A75E]"
+                  >
                     {(liveCaptureRatio * 100).toFixed(0)}% field
                   </span>
                 </div>
               </div>
 
               <div className="text-xs text-[#E8DCC8]/78 leading-relaxed">
-                {mpptEnabled
-                  ? 'Automatic MPPT + Dual-Axis tracking active'
-                  : 'Manual fixed duty — enable MPPT for peak capture'}
+                {mpptEnabled && sunTracking
+                  ? 'MPPT ON · Dual-Axis Tracking ON — peak panel capture'
+                  : mpptEnabled && !sunTracking
+                  ? 'MPPT ON · Tracking OFF — fixed tilt loses sun angle'
+                  : !mpptEnabled && sunTracking
+                  ? 'MPPT OFF · Tracking ON — fixed duty leaves power uncaptured'
+                  : 'MPPT OFF · Tracking OFF — reduced angle & duty capture'}
               </div>
             </div>
           </div>
         </div>
+
+        {/* SECTION 6: Interactive System Diagnostics & Fault Injection */}
+        {(() => {
+          const currentFault =
+            SYSTEM_FAULTS.find((f) => f.id === activeFault) || SYSTEM_FAULTS[0];
+          const powerLossW = Math.max(
+            0,
+            fieldResult.totalIdealPower - fieldResult.totalActualPower,
+          );
+          const powerLossPct =
+            fieldResult.totalIdealPower > 0
+              ? (powerLossW / fieldResult.totalIdealPower) * 100
+              : 0;
+          const isNominal = currentFault.severity === 'nominal';
+          const isWarning = currentFault.severity === 'warning';
+          const hasAnyAnomaly =
+            activeFault !== 'none' ||
+            giantCloudOverField ||
+            giantBuildingShade ||
+            !mpptEnabled;
+
+          const diagCopy = {
+            en: {
+              kicker: 'System Diagnostics & Faults',
+              titlePre: 'Live fault',
+              titleItalic: 'diagnosis',
+              titlePost: 'in plain sight.',
+              sub: 'Trigger any electrical, thermal, or battery fault below to see how it impacts the 3D solar field, power loss, bypass diodes, and the MATLAB curves directly underneath.',
+              clearBtn: 'Clear Faults & Restore',
+              powerLoss: 'Power Loss',
+              maxTemp: 'Max Cell Temp',
+              bypass: 'Active Bypass Diodes',
+              battery: 'Battery Status',
+              nominal: 'Nominal',
+              warning: 'Warning',
+              critical: 'Critical',
+            },
+            fr: {
+              kicker: 'Diagnostic Système & Défauts',
+              titlePre: 'Diagnostic de',
+              titleItalic: 'pannes en direct',
+              titlePost: 'sans détour.',
+              sub: 'Injectez un défaut électrique, thermique ou batterie ci-dessous pour observer son impact sur le champ 3D, les diodes bypass et les courbes MATLAB juste en dessous.',
+              clearBtn: 'Effacer & Restaurer',
+              powerLoss: 'Perte de Puissance',
+              maxTemp: 'Temp. Cellule Max',
+              bypass: 'Diodes Bypass Actives',
+              battery: 'État Batterie',
+              nominal: 'Nominal',
+              warning: 'Alerte',
+              critical: 'Critique',
+            },
+            ar: {
+              kicker: 'تشخيص النظام والأعطال',
+              titlePre: 'تشخيص فوري',
+              titleItalic: 'للأعطال الحية',
+              titlePost: 'بوضوح تام.',
+              sub: 'اختر أي عطل كهربائي أو حراري أو بالبطارية لمشاهدة تأثيره فوراً على الحقل ثلاثي الأبعاد وفقدان الطاقة ومنحنيات MATLAB أسفل الصفحة.',
+              clearBtn: 'إزالة الأعطال والاستعادة',
+              powerLoss: 'الطاقة المفقودة',
+              maxTemp: 'أعلى حرارة خلية',
+              bypass: 'صمامات التجاوز النشطة',
+              battery: 'حالة البطارية',
+              nominal: 'سليم',
+              warning: 'تحذير',
+              critical: 'حرج',
+            },
+          }[lang];
+
+          const severityLabel = isNominal
+            ? diagCopy.nominal
+            : isWarning
+            ? diagCopy.warning
+            : diagCopy.critical;
+
+          return (
+            <div className="space-y-8" id="simple-diagnostics">
+              <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+                <div className="space-y-2 max-w-2xl">
+                  <div className="text-xs font-mono text-[#C6A75E] flex items-center gap-2">
+                    <ShieldCheck size={14} className="text-[#C6A75E]" />
+                    <span>{diagCopy.kicker}</span>
+                  </div>
+                  <h2 className="font-display text-3xl sm:text-4xl font-semibold text-[#E8DCC8] text-balance">
+                    {diagCopy.titlePre}{' '}
+                    <em className="italic font-normal text-[#C6A75E]">
+                      {diagCopy.titleItalic}
+                    </em>{' '}
+                    {diagCopy.titlePost}
+                  </h2>
+                  <p className="text-sm text-[#E8DCC8]/75">{diagCopy.sub}</p>
+                </div>
+
+                {hasAnyAnomaly && (
+                  <button
+                    type="button"
+                    onClick={onClearWeatherAndFaults}
+                    className="self-start md:self-auto px-4 py-2.5 rounded-xl bg-[#E8DCC8] text-[#1F2A44] hover:bg-[#F4ECE0] text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors shrink-0"
+                  >
+                    <RotateCcw size={14} />
+                    <span>{diagCopy.clearBtn}</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Active Diagnostic Verdict Card */}
+              <div
+                className={`rounded-3xl border p-6 sm:p-8 space-y-6 transition-colors ${
+                  isNominal
+                    ? 'bg-[#161F34] border-[#C6A75E]/35'
+                    : isWarning
+                    ? 'bg-[#2A2418] border-[#C6A75E]'
+                    : 'bg-[#2D1A2A] border-[#9333EA]'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                  <div className="space-y-2 max-w-2xl">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold ${
+                          isNominal
+                            ? 'bg-[#C6A75E]/20 text-[#C6A75E]'
+                            : isWarning
+                            ? 'bg-[#C6A75E] text-[#1F2A44]'
+                            : 'bg-[#9333EA] text-white'
+                        }`}
+                      >
+                        {isNominal ? (
+                          <ShieldCheck size={13} />
+                        ) : isWarning ? (
+                          <AlertTriangle size={13} />
+                        ) : (
+                          <ShieldAlert size={13} />
+                        )}
+                        {severityLabel}
+                      </span>
+                      <span className="text-xs font-mono text-[#E8DCC8]/75">
+                        {currentFault.effectSummary[lang]}
+                      </span>
+                    </div>
+                    <h3 className="font-display text-xl sm:text-2xl font-semibold text-[#E8DCC8]">
+                      {currentFault.label[lang]}
+                    </h3>
+                    <p className="text-xs sm:text-sm text-[#E8DCC8]/82 leading-relaxed">
+                      {currentFault.description[lang]}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onFocusCamera(
+                        activeFault === 'bms_thermal'
+                          ? 'storage-rack'
+                          : activeFault === 'mppt_stuck'
+                          ? 'boost-converter'
+                          : 'selected-panel',
+                      );
+                      onScrollTo3D();
+                    }}
+                    className="self-start px-3.5 py-2 rounded-xl bg-[#1F2A44] border border-[#C6A75E]/40 text-[#E8DCC8] hover:border-[#C6A75E] text-xs font-mono cursor-pointer transition-colors shrink-0"
+                  >
+                    {lang === 'fr'
+                      ? 'Voir en 3D →'
+                      : lang === 'ar'
+                      ? 'فحص في 3D ←'
+                      : 'Inspect in 3D →'}
+                  </button>
+                </div>
+
+                {/* Live Telemetry Summary Strip */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 border-t border-[#E8DCC8]/12 pt-5">
+                  <div className="p-3.5 rounded-2xl bg-[#141C2E]/80 border border-[#C6A75E]/20 space-y-1">
+                    <div className="text-[11px] font-mono text-[#E8DCC8]/65">
+                      {diagCopy.powerLoss}
+                    </div>
+                    <div
+                      ref={diagLossKwRef}
+                      className="font-mono tabular-nums text-lg font-semibold text-[#E8DCC8] whitespace-nowrap"
+                    >
+                      -{(powerLossW / 1000).toFixed(2)} kW
+                    </div>
+                    <div
+                      ref={diagLossPctRef}
+                      className="text-[11px] font-mono text-[#C6A75E] whitespace-nowrap"
+                    >
+                      -{powerLossPct.toFixed(1)}% vs ideal
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-[#141C2E]/80 border border-[#C6A75E]/20 space-y-1">
+                    <div className="text-[11px] font-mono text-[#E8DCC8]/65">
+                      {diagCopy.maxTemp}
+                    </div>
+                    <div
+                      ref={diagTempRef}
+                      className="font-mono tabular-nums text-lg font-semibold text-[#E8DCC8] whitespace-nowrap"
+                    >
+                      {fieldResult.maxFieldCellTemp.toFixed(1)} °C
+                    </div>
+                    <div className="text-[11px] font-mono text-[#C6A75E] whitespace-nowrap truncate">
+                      {fieldResult.maxFieldCellTemp > 75
+                        ? lang === 'fr'
+                          ? 'Point chaud détecté'
+                          : lang === 'ar'
+                          ? 'حرارة مرتفعة'
+                          : 'Hotspot threshold'
+                        : lang === 'fr'
+                        ? 'Plage normale'
+                        : lang === 'ar'
+                        ? 'ضمن المعدل الطبيعي'
+                        : 'Safe operating range'}
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-[#141C2E]/80 border border-[#C6A75E]/20 space-y-1">
+                    <div className="text-[11px] font-mono text-[#E8DCC8]/65">
+                      {diagCopy.bypass}
+                    </div>
+                    <div className="font-mono tabular-nums text-lg font-semibold text-[#E8DCC8] whitespace-nowrap">
+                      {totalBypassCount}×
+                    </div>
+                    <div className="text-[11px] font-mono text-[#C6A75E] whitespace-nowrap truncate">
+                      {FIELD_PANEL_COUNT} panels monitored
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-[#141C2E]/80 border border-[#C6A75E]/20 space-y-1">
+                    <div className="text-[11px] font-mono text-[#E8DCC8]/65">
+                      {diagCopy.battery}
+                    </div>
+                    <div
+                      ref={diagSocRef}
+                      className="font-mono tabular-nums text-lg font-semibold text-[#E8DCC8] whitespace-nowrap"
+                    >
+                      {conv.batterySoc.toFixed(1)}% SoC
+                    </div>
+                    <div className="text-[11px] font-mono text-[#C6A75E] whitespace-nowrap truncate">
+                      <span ref={diagBattTempRef}>
+                        {conv.batteryTempC.toFixed(1)} °C
+                      </span>{' '}
+                      ·{' '}
+                      {activeFault === 'bms_thermal'
+                        ? 'Derated'
+                        : netBattW >= 0
+                        ? 'Charging'
+                        : 'Discharging'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 7-Fault Interactive Selector Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {SYSTEM_FAULTS.map((fault) => {
+                  const selected = fault.id === activeFault;
+                  const sevColor =
+                    fault.severity === 'nominal'
+                      ? 'text-[#C6A75E]'
+                      : fault.severity === 'warning'
+                      ? 'text-amber-400'
+                      : 'text-[#C084FC]';
+                  return (
+                    <button
+                      key={fault.id}
+                      type="button"
+                      onClick={() => onSelectFault(fault.id)}
+                      className={`text-start p-4 rounded-2xl border cursor-pointer transition-colors space-y-2 ${
+                        selected
+                          ? fault.severity === 'nominal'
+                            ? 'bg-[#E8DCC8] text-[#1F2A44] border-[#C6A75E]'
+                            : fault.severity === 'warning'
+                            ? 'bg-[#C6A75E] text-[#1F2A44] border-[#E8DCC8]'
+                            : 'bg-[#9333EA] text-white border-[#E8DCC8]/80'
+                          : 'bg-[#161F34] text-[#E8DCC8] border-[#C6A75E]/25 hover:border-[#C6A75E]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`text-[10px] font-mono font-semibold uppercase tracking-wide ${
+                            selected ? 'opacity-90' : sevColor
+                          }`}
+                        >
+                          {fault.severity}
+                        </span>
+                        {fault.severity === 'nominal' ? (
+                          <ShieldCheck
+                            size={14}
+                            className={selected ? 'text-[#1F2A44]' : sevColor}
+                          />
+                        ) : fault.severity === 'warning' ? (
+                          <AlertTriangle
+                            size={14}
+                            className={selected ? 'text-[#1F2A44]' : sevColor}
+                          />
+                        ) : (
+                          <ShieldAlert
+                            size={14}
+                            className={selected ? 'text-white' : sevColor}
+                          />
+                        )}
+                      </div>
+                      <div className="text-xs font-semibold leading-snug">
+                        {fault.label[lang]}
+                      </div>
+                      <div
+                        className={`text-[11px] font-mono leading-snug ${
+                          selected
+                            ? fault.severity === 'critical'
+                              ? 'text-white/85'
+                              : 'text-[#1F2A44]/80'
+                            : 'text-[#E8DCC8]/65'
+                        }`}
+                      >
+                        {fault.effectSummary[lang]}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* SECTION 7: MATLAB / Simulink Reference Curves Suite (Figures 2, 3 & 4) */}
+        <MatlabCurvesSuite
+          lang={lang}
+          selectedModel={selectedModel}
+          activeFault={activeFault}
+          mpptEnabled={mpptEnabled}
+          manualDuty={manualDuty}
+          rLoad={rLoad}
+          onToggleMppt={onToggleMppt}
+        />
 
         {/* Clean Moroccan Company Footer */}
         <footer className="border-t border-[#C6A75E]/25 pt-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#E8DCC8]/75">

@@ -38,8 +38,10 @@ import {
   computeAgriculturePumpingSizing,
   computeCustomSolarSizing,
   computeHomeSizingFromUsage,
+  computeSolarRoi,
 } from '../simulation/cityIrradiationData';
 import { OuipannelsLogo } from './OuipannelsLogo';
+import { RoiAndComparisonPanel } from './RoiAndComparisonPanel';
 
 interface FlexibleNumberInputProps {
   value: number;
@@ -502,6 +504,7 @@ export const CustomSolarSizingView: React.FC<CustomSolarSizingViewProps> = ({
   const [autonomyHours, setAutonomyHours] = useState<number>(4);
   const [hoveredMonthIdx, setHoveredMonthIdx] = useState<number | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
+  const [customCapexMad, setCustomCapexMad] = useState<number | null>(null);
 
   const handleSetPumpCount = (nextCount: number) => {
     const clamped = Math.max(1, Math.min(10, Math.round(nextCount) || 1));
@@ -629,6 +632,25 @@ export const CustomSolarSizingView: React.FC<CustomSolarSizingViewProps> = ({
       ? Math.max(1, Math.ceil(result.recommendedBatteryKwh / batteryUnitKwh))
       : 0;
 
+  const roiResult = useMemo(() => {
+    if (purpose === 'agriculture') {
+      return computeSolarRoi({
+        purpose: 'agriculture',
+        arrayKw: agriResult.totalActualPvKw,
+        batteryKwh: agriResult.suggestedBatteryKwh,
+        annualSavingsYear1Mad: agriResult.annualDieselSavingsMad,
+        customCapexMad,
+      });
+    }
+    return computeSolarRoi({
+      purpose: 'home',
+      arrayKw: result.totalDcPowerKw,
+      batteryKwh: result.recommendedBatteryKwh,
+      annualSavingsYear1Mad: result.annualSavingsMad,
+      customCapexMad,
+    });
+  }, [purpose, agriResult, result, customCapexMad]);
+
   const months = MONTH_LABELS[lang];
   const maxMonthKwh = Math.max(...result.monthlyProductionKwh, 1);
   const maxHourKw = Math.max(...result.hourlyProfileKw.map((h) => h.kw), 0.1);
@@ -698,6 +720,7 @@ export const CustomSolarSizingView: React.FC<CustomSolarSizingViewProps> = ({
           mounting,
           dieselPriceMad,
           result: agriResult,
+          roi: roiResult,
         });
       } else {
         await exportHomeSolarPdf({
@@ -714,6 +737,7 @@ export const CustomSolarSizingView: React.FC<CustomSolarSizingViewProps> = ({
           batteryCount: homeUsageSizing.suggestedBatteryCount,
           peakMonthlyKwh: homeUsageSizing.peakMonthlyKwh,
           billMadBasis: homeDemandMode === 'bill-mad' ? highestBillMad : null,
+          roi: roiResult,
         });
       }
     } finally {
@@ -2134,6 +2158,51 @@ export const CustomSolarSizingView: React.FC<CustomSolarSizingViewProps> = ({
             </div>
               </>
             )}
+
+            <RoiAndComparisonPanel
+              lang={lang}
+              roi={roiResult}
+              customCapexMad={customCapexMad}
+              onChangeCustomCapex={setCustomCapexMad}
+              currentSnapshot={
+                purpose === 'agriculture'
+                  ? {
+                      purpose: 'agriculture',
+                      cityName: selectedCity.name[lang],
+                      mounting,
+                      panelCount: agriResult.totalBalancedPanels,
+                      panelWatts,
+                      arrayKw: agriResult.totalActualPvKw,
+                      annualKwh: Math.round(agriResult.annualEnergyKwh),
+                      annualSavingsMad: Math.round(agriResult.annualDieselSavingsMad),
+                      estimatedCapexMad: roiResult.estimatedCapexMad,
+                      paybackYears: roiResult.paybackYears,
+                      net25YearProfitMad: roiResult.net25YearProfitMad,
+                      roiPct25Yr: roiResult.roiPct25Yr,
+                      lossesPct: systemLossPct,
+                      batteryKwh: agriResult.suggestedBatteryKwh,
+                      co2TonsYr: agriResult.annualCo2AvoidedKg / 1000,
+                      dailyWaterM3: agriResult.totalDailyWaterM3,
+                    }
+                  : {
+                      purpose: 'home',
+                      cityName: selectedCity.name[lang],
+                      mounting,
+                      panelCount,
+                      panelWatts,
+                      arrayKw: result.totalDcPowerKw,
+                      annualKwh: Math.round(result.annualKwh),
+                      annualSavingsMad: Math.round(result.annualSavingsMad),
+                      estimatedCapexMad: roiResult.estimatedCapexMad,
+                      paybackYears: roiResult.paybackYears,
+                      net25YearProfitMad: roiResult.net25YearProfitMad,
+                      roiPct25Yr: roiResult.roiPct25Yr,
+                      lossesPct: systemLossPct,
+                      batteryKwh: result.recommendedBatteryKwh,
+                      co2TonsYr: result.co2AvoidedKgYear / 1000,
+                    }
+              }
+            />
           </div>
         </div>
       </main>

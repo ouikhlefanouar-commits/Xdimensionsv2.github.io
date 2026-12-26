@@ -313,12 +313,18 @@ export function computeIncidenceAndIrradiance(
   sunTracking: boolean,
 ) {
   const sunVec = getSunDirection(solarHour);
+  const noonSunY = getSunDirection(12.0).y || 1;
+  // Clear-sky atmospheric attenuation normalized so 12:00 noon = 1.00 (100% peak power)
+  const elevationFactor = Math.min(
+    1,
+    Math.pow(Math.max(0.08, sunVec.y / noonSunY), 0.72),
+  );
   if (sunTracking) {
     const panelYawY = Math.atan2(sunVec.x, sunVec.z);
     const horizDist = Math.hypot(sunVec.x, sunVec.z);
     const panelTiltX = Math.atan2(horizDist, sunVec.y);
     return {
-      effectiveG: baseIrradiance,
+      effectiveG: baseIrradiance * elevationFactor,
       cosTheta: 1.0,
       incidenceDeg: 0,
       panelTiltX,
@@ -334,7 +340,7 @@ export function computeIncidenceAndIrradiance(
   );
   const incidenceDeg = (Math.acos(Math.min(1, cosTheta)) * 180) / Math.PI;
   return {
-    effectiveG: baseIrradiance * cosTheta,
+    effectiveG: baseIrradiance * elevationFactor * cosTheta,
     cosTheta,
     incidenceDeg,
     panelTiltX: fixedTiltFromHoriz,

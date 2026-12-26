@@ -6,6 +6,7 @@ import {
   MONTH_LABELS,
   MountingMode,
   PUMP_TYPE_SPECS,
+  SolarRoiResult,
 } from '../simulation/cityIrradiationData';
 
 const NAVY: [number, number, number] = [31, 42, 68];
@@ -74,6 +75,7 @@ export interface ExportHomePdfParams {
   batteryCount?: number;
   peakMonthlyKwh?: number;
   billMadBasis?: number | null;
+  roi?: SolarRoiResult;
 }
 
 export interface ExportAgriPdfParams {
@@ -83,6 +85,103 @@ export interface ExportAgriPdfParams {
   mounting: MountingMode;
   dieselPriceMad: number;
   result: AgriculturePumpingResult;
+  roi?: SolarRoiResult;
+}
+
+function drawRoiSectionPdf(
+  doc: import('jspdf').jsPDF,
+  roi: SolarRoiResult,
+  x: number,
+  y: number,
+  w: number,
+  fr: boolean,
+): number {
+  const h = 48;
+  doc.setFillColor(...CREAM);
+  doc.setDrawColor(...GOLD);
+  doc.roundedRect(x, y, w, h, 2.5, 2.5, 'FD');
+
+  doc.setTextColor(...NAVY);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.text(
+    fr ? 'Rentabilite Financiere & Retour sur 25 Ans (ROI)' : 'Financial ROI & 25-Year Payback Forecast',
+    x + 5,
+    y + 6.8,
+  );
+
+  // 4 mini KPI items on left column
+  const paybackTxt =
+    roi.paybackYears === null
+      ? '> 25 yrs'
+      : `${roi.paybackYears.toFixed(1)} ${fr ? 'ans' : 'yrs'}`;
+  const miniStats = [
+    { l: fr ? 'Cout Estime' : 'Est. System Cost', v: `${roi.estimatedCapexMad.toLocaleString()} MAD` },
+    { l: fr ? 'Seuil Rentabilite' : 'Break-Even', v: paybackTxt },
+    { l: fr ? 'Profit Net 25 ans' : '25-Yr Net Profit', v: `${roi.net25YearProfitMad.toLocaleString()} MAD` },
+    { l: fr ? 'ROI 25 ans' : '25-Yr ROI', v: `${roi.roiPct25Yr >= 0 ? '+' : ''}${roi.roiPct25Yr}%` },
+  ];
+
+  miniStats.forEach((st, idx) => {
+    const col = idx % 2;
+    const row = Math.floor(idx / 2);
+    const sx = x + 5 + col * 36;
+    const sy = y + 14.5 + row * 15;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.6);
+    doc.setTextColor(...MUTED);
+    doc.text(st.l, sx, sy);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.4);
+    doc.setTextColor(...(idx === 1 ? PURPLE : NAVY));
+    doc.text(st.v, sx, sy + 4.8);
+  });
+
+  // 25-year cumulative net cashflow chart on right side
+  const cx = x + 80;
+  const cy = y + 10;
+  const cw = w - 86;
+  const ch = 31;
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(...BEIGE);
+  doc.roundedRect(cx, cy, cw, ch, 1.5, 1.5, 'FD');
+
+  const vals = roi.series.map((pt) => pt.cumulativeNetMad);
+  const minV = Math.min(...vals, -1);
+  const maxV = Math.max(...vals, 1);
+  const span = Math.max(1, maxV - minV);
+  const mapX = (yr: number) => cx + 4 + (yr / 25) * (cw - 8);
+  const mapY = (val: number) => cy + ch - 5 - ((val - minV) / span) * (ch - 9);
+
+  // Zero line
+  const y0 = mapY(0);
+  doc.setDrawColor(...GOLD);
+  doc.setLineWidth(0.35);
+  doc.line(cx + 4, y0, cx + cw - 4, y0);
+
+  // Net cashflow polyline
+  doc.setDrawColor(...NAVY);
+  doc.setLineWidth(0.65);
+  for (let i = 1; i < roi.series.length; i++) {
+    const a = roi.series[i - 1];
+    const b = roi.series[i];
+    doc.line(mapX(a.year), mapY(a.cumulativeNetMad), mapX(b.year), mapY(b.cumulativeNetMad));
+  }
+
+  // Break-even marker dot
+  if (roi.paybackYears !== null && roi.paybackYears <= 25) {
+    doc.setFillColor(...PURPLE);
+    doc.circle(mapX(roi.paybackYears), y0, 1.25, 'F');
+  }
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6);
+  doc.setTextColor(...MUTED);
+  doc.text('Yr 0', cx + 4, cy + ch - 1.2);
+  doc.text('Yr 12', cx + cw / 2, cy + ch - 1.2, { align: 'center' });
+  doc.text('Yr 25', cx + cw - 4, cy + ch - 1.2, { align: 'right' });
+
+  return y + h + 6;
 }
 
 export async function exportHomeSolarPdf(p: ExportHomePdfParams): Promise<void> {
@@ -292,6 +391,12 @@ export async function exportHomeSolarPdf(p: ExportHomePdfParams): Promise<void> 
       ? `• Base consommation max (6 mois) : ${p.peakMonthlyKwh!.toFixed(0)} kWh/mois`
       : `• Peak 6-month usage basis: ${p.peakMonthlyKwh!.toFixed(0)} kWh/mo`;
     doc.text(basisLine, margin + 5, y + 25.5);
+  }
+
+  // Financial ROI & 25-Year Payback Section
+  y += (hasUsageBasis ? 30 : 24) + 8;
+  if (p.roi && y < 230) {
+    drawRoiSectionPdf(doc, p.roi, margin, y, chartW, fr);
   }
 
   // Footer
@@ -513,6 +618,16 @@ export async function exportAgriPumpPdf(p: ExportAgriPdfParams): Promise<void> {
       ? '0 batterie (fonctionnement solaire direct VFD en journee)'
       : '0 batteries (direct solar DC VFD daytime pumping)';
   doc.text(batText, margin + 5, y + 14.5);
+
+  // Financial ROI & 25-Year Payback Section
+  y += 26;
+  if (p.roi) {
+    if (y > 224) {
+      doc.addPage();
+      y = 20;
+    }
+    drawRoiSectionPdf(doc, p.roi, margin, y, pageW - margin * 2, fr);
+  }
 
   // Footer
   doc.setDrawColor(...GOLD);

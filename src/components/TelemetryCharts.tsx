@@ -72,11 +72,11 @@ export const IVPVCharts: React.FC<IVPVChartsProps> = ({
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
       {/* I-V Characteristic */}
       <div className="flex flex-col">
-        <div className="flex items-center justify-between mb-1">
-          <span className="text-[11px] font-semibold text-[#1F2A44]">
+        <div className="flex items-center justify-between gap-2 mb-1 min-w-0">
+          <span className="text-[11px] font-semibold text-[#1F2A44] truncate whitespace-nowrap">
             {panelLabel} · I–V Curve
           </span>
-          <span className="text-[10.5px] font-mono tabular-nums text-[#33415C]">
+          <span className="text-[10.5px] font-mono tabular-nums text-[#33415C] whitespace-nowrap shrink-0">
             Isc {summary.Isc.toFixed(2)}A · Voc {summary.Voc.toFixed(1)}V
           </span>
         </div>
@@ -137,11 +137,11 @@ export const IVPVCharts: React.FC<IVPVChartsProps> = ({
 
       {/* P-V Characteristic */}
       <div className="flex flex-col">
-        <div className="flex items-center justify-between mb-1">
-          <span className="text-[11px] font-semibold text-[#1F2A44]">
+        <div className="flex items-center justify-between gap-2 mb-1 min-w-0">
+          <span className="text-[11px] font-semibold text-[#1F2A44] truncate whitespace-nowrap">
             {panelLabel} · P–V Curve
           </span>
-          <span className="text-[10.5px] font-mono tabular-nums text-[#33415C]">
+          <span className="text-[10.5px] font-mono tabular-nums text-[#33415C] whitespace-nowrap shrink-0">
             Peak {summary.Pmpp.toFixed(1)}W @ {summary.Vmpp.toFixed(1)}V
           </span>
         </div>
@@ -250,11 +250,11 @@ export const ScopeTraceChart: React.FC<OscilloscopeProps> = ({
 
   return (
     <div className="w-full">
-      <div className="flex items-center justify-between mb-1">
-        <span className="text-[11px] font-semibold text-[#1F2A44]">
+      <div className="flex items-center justify-between gap-2 mb-1 min-w-0">
+        <span className="text-[11px] font-semibold text-[#1F2A44] truncate whitespace-nowrap">
           Field Scope (G_eff · Field kW · Duty D · Battery SoC)
         </span>
-        <div className="flex items-center gap-2.5 text-[10px] font-mono text-[#33415C]">
+        <div className="flex items-center gap-2.5 text-[10px] font-mono text-[#33415C] whitespace-nowrap shrink-0">
           <span className="inline-flex items-center gap-1">
             <span className="w-2 h-0.5 bg-[#1F2A44] inline-block" /> G_eff
           </span>

@@ -224,6 +224,193 @@ export const TURBINE_LAYOUT_11: TurbineLayoutPos[] = [
 
 export type TurbineStatus = 'below-cut-in' | 'generating' | 'rated' | 'cut-out';
 
+export type WindFaultId =
+  | 'none'
+  | 'yaw_misalignment'
+  | 'pitch_stuck'
+  | 'blade_soiling'
+  | 'low_wind_stall'
+  | 'gearbox_loss'
+  | 'mli_dc_trip';
+
+export interface WindFaultSpec {
+  id: WindFaultId;
+  severity: 'nominal' | 'warning' | 'critical';
+  label: Record<Language, string>;
+  description: Record<Language, string>;
+  effectSummary: Record<Language, string>;
+  powerFactor: number;
+  rpmFactor: number;
+  pitchOffsetDeg: number;
+  vdcFactor: number;
+  forceCutOut?: boolean;
+}
+
+export const WIND_FAULTS: WindFaultSpec[] = [
+  {
+    id: 'none',
+    severity: 'nominal',
+    label: {
+      en: 'Nominal (No Fault)',
+      fr: 'Nominal (Sans Défaut)',
+      ar: 'وضع طبيعي (بدون أعطال)',
+    },
+    description: {
+      en: 'All 11 rotors track the wind heading accurately, blade pitch is optimal, gearbox G=36 runs smoothly, and the PWM (MLI) DC link holds steady at 1100 V.',
+      fr: 'Les 11 rotors suivent le vent avec précision, le calage β est optimal, le multiplicateur G=36 fonctionne normalement et le bus continu Vdc reste stable à 1100 V.',
+      ar: 'تعمل التوربينات الـ 11 بكفاءة كاملة مع توجيه دقيق نحو الرياح وزاوية ريش مثالية واستقرار جهد المستمر عند 1100 فولت.',
+    },
+    effectSummary: {
+      en: '100% nominal aerodynamic capture',
+      fr: 'Capture aérodynamique nominale 100 %',
+      ar: 'التقاط هوائي سليم بنسبة 100٪',
+    },
+    powerFactor: 1,
+    rpmFactor: 1,
+    pitchOffsetDeg: 0,
+    vdcFactor: 1,
+  },
+  {
+    id: 'yaw_misalignment',
+    severity: 'warning',
+    label: {
+      en: 'Yaw Misalignment (+25°)',
+      fr: 'Désalignement Yaw (+25°)',
+      ar: 'انحراف توجيه الرياح (+25°)',
+    },
+    description: {
+      en: 'Nacelle wind vane drift leaves the rotor skewed 25° off the incoming airflow, reducing swept wind projection by cos³(25°) and increasing wake turbulence.',
+      fr: 'Une dérive de la girouette décale la nacelle de 25° face au vent, réduisant la puissance captée selon cos³(25°) et augmentant la turbulence.',
+      ar: 'انحراف حساس اتجاه الرياح يبقي التوربين مائلاً بزاوية 25° مما يخفض القدرة ويضاعف الاهتزاز.',
+    },
+    effectSummary: {
+      en: 'Rotor power -25 % · Asymmetric loads',
+      fr: 'Puissance -25 % · Charges asymétriques',
+      ar: 'القدرة -25٪ · أحمال غير متماثلة',
+    },
+    powerFactor: 0.75,
+    rpmFactor: 0.9,
+    pitchOffsetDeg: 0,
+    vdcFactor: 0.98,
+  },
+  {
+    id: 'pitch_stuck',
+    severity: 'warning',
+    label: {
+      en: 'Pitch Actuator Limit (β=+10°)',
+      fr: 'Blocage Calage Pales (β=+10°)',
+      ar: 'تحديد زاوية الريش (β=+10°)',
+    },
+    description: {
+      en: 'Hydraulic pitch actuator stuck at higher blade feathering angle (+10°), dropping power coefficient Cp(λ,β) across sub-rated wind speeds.',
+      fr: 'L’actionneur hydraulique reste bloqué à +10°, faisant chuter le coefficient de puissance Cp(λ,β) sous la vitesse nominale.',
+      ar: 'توقف محرك ميل الريش عند زاوية مرتفعة يقلل معامل القدرة Cp عند السرعات المتوسطة.',
+    },
+    effectSummary: {
+      en: 'Cp drops sharply · Output -34 %',
+      fr: 'Chute du Cp · Production -34 %',
+      ar: 'هبوط Cp · الإنتاجية -34٪',
+    },
+    powerFactor: 0.66,
+    rpmFactor: 0.84,
+    pitchOffsetDeg: 10,
+    vdcFactor: 0.96,
+  },
+  {
+    id: 'blade_soiling',
+    severity: 'warning',
+    label: {
+      en: 'Blade Salt / Sand Soiling',
+      fr: 'Encrassement Pales (Sel / Sable)',
+      ar: 'تراكم الرمال والأملاح على الريش',
+    },
+    description: {
+      en: 'Saharan dust or offshore sea salt roughens the leading edge of each airfoil blade, lowering lift-to-drag ratio and causing early boundary-layer separation.',
+      fr: 'La poussière saharienne ou le sel marin dégrade le bord d’attaque des pales, réduisant la portance aérodynamique.',
+      ar: 'الغبار الصحراوي أو أملاح البحر تقلل انسيابية حافة الريش وترفع الاحتكاك الهوائي.',
+    },
+    effectSummary: {
+      en: 'Drag ↑ · Farm output -18 %',
+      fr: 'Traînée ↑ · Production -18 %',
+      ar: 'المقاومة الهوائية ↑ · الإنتاج -18٪',
+    },
+    powerFactor: 0.82,
+    rpmFactor: 0.93,
+    pitchOffsetDeg: 1,
+    vdcFactor: 0.99,
+  },
+  {
+    id: 'low_wind_stall',
+    severity: 'warning',
+    label: {
+      en: 'Low-Wind Aerodynamic Stall',
+      fr: 'Décrochage Vent Faible',
+      ar: 'تعثر هوائي بسبب ضعف الرياح',
+    },
+    description: {
+      en: 'Sudden wind drop or shear pushes rotors near cut-in speed (3 m/s), breaking MPPT tracking lock and throttling torque transfer to the GSAP generator.',
+      fr: 'Une chute brusque du vent rapproche le rotor de la vitesse de démarrage (3 m/s), perturbant le suivi MPPT et le couple transmis à la GSAP.',
+      ar: 'هبوط مفاجئ للرياح يدفع التوربين قرب حد التشغيل (3 م/ث) مما يضعف تتبع MPPT.',
+    },
+    effectSummary: {
+      en: 'Torque ripple · Output -52 %',
+      fr: 'Ondulation couple · Production -52 %',
+      ar: 'تذبذب العزم · الإنتاج -52٪',
+    },
+    powerFactor: 0.48,
+    rpmFactor: 0.56,
+    pitchOffsetDeg: 6,
+    vdcFactor: 0.9,
+  },
+  {
+    id: 'gearbox_loss',
+    severity: 'critical',
+    label: {
+      en: 'Gearbox Bearing Friction (G=36)',
+      fr: 'Frottement Multiplicateur (G=36)',
+      ar: 'احتكاك علبة السرعة (G=36)',
+    },
+    description: {
+      en: 'Elevated thermal wear inside the high-speed gearbox stage forces derating to protect bearings and generator shaft alignment.',
+      fr: 'L’échauffement anormal des roulements du multiplicateur impose un bridage sévère de la puissance mécanique transmise.',
+      ar: 'ارتفاع حرارة محامل علبة السرعة يفرض خفض القدرة الميكانيكية لحماية المولد.',
+    },
+    effectSummary: {
+      en: 'Mechanical derate · -42 % export',
+      fr: 'Bridage mécanique · -42 % injecté',
+      ar: 'تقييد ميكانيكي · -42٪ تصدير',
+    },
+    powerFactor: 0.58,
+    rpmFactor: 0.72,
+    pitchOffsetDeg: 8,
+    vdcFactor: 0.92,
+  },
+  {
+    id: 'mli_dc_trip',
+    severity: 'critical',
+    label: {
+      en: 'MLI Rectifier DC Bus Trip',
+      fr: 'Coupure Bus Continu MLI (Vdc)',
+      ar: 'انقطاع مقوم التيار المستمر MLI',
+    },
+    description: {
+      en: 'Over-voltage / IGBT protection trips the PWM (MLI) rectifier link, feathering blades to 89° safety park and disconnecting active grid export.',
+      fr: 'La protection IGBT déclenche le redresseur MLI : les pales passent en drapeau (89°) et la production injectée tombe à zéro.',
+      ar: 'حماية IGBT تفصل مقوم MLI فتتجه الريش لزاوية الأمان 89° ويتوقف الإنتاج الفوري.',
+    },
+    effectSummary: {
+      en: 'Safety feathering 89° · 0 MW export',
+      fr: 'Mise en drapeau 89° · 0 MW injecté',
+      ar: 'توقف أمان 89° · 0 ميغاواط',
+    },
+    powerFactor: 0,
+    rpmFactor: 0,
+    pitchOffsetDeg: 89,
+    vdcFactor: 0.14,
+    forceCutOut: true,
+  },
+];
+
 export interface TurbineChainParams {
   gearboxRatioG: number; // Multiplier G
   polePairsP: number; // GSAP pole pairs p
@@ -321,7 +508,6 @@ export function computeGsapChain(
   const p = PDF_CHAIN_PARAMS;
   const radius =
     environment === 'offshore' ? p.rotorRadiusOffshoreM : p.rotorRadiusOnshoreM;
-  const rho = environment === 'offshore' ? 1.245 : 1.19;
 
   // Optimal tip-speed ratio for β=2°
   const optLambda = mpptEnabled ? 8.1 : Math.max(3.5, 6.2 + Math.sin(simTimeSec * 0.4) * 0.8);
@@ -497,15 +683,27 @@ export function evaluateSingleTurbinePowerMw(
   ratedMw: number,
   airDensityKgM3 = 1.225,
   betaDeg = 2,
+  faultId: WindFaultId = 'none',
 ): { powerMw: number; status: TurbineStatus; pitchDeg: number; rpm: number; cp: number } {
   const densityRatio = airDensityKgM3 / 1.225;
+  const fault = WIND_FAULTS.find((f) => f.id === faultId) || WIND_FAULTS[0];
+
+  if (fault.forceCutOut) {
+    return {
+      powerMw: 0,
+      status: 'cut-out',
+      pitchDeg: 89,
+      rpm: 0,
+      cp: 0,
+    };
+  }
 
   if (windMs < TURBINE_SPECS.cutInMs) {
     return {
       powerMw: 0,
       status: 'below-cut-in',
       pitchDeg: 78,
-      rpm: Math.max(0, windMs * 0.45),
+      rpm: Math.max(0, windMs * 0.45 * fault.rpmFactor),
       cp: 0,
     };
   }
@@ -522,31 +720,32 @@ export function evaluateSingleTurbinePowerMw(
 
   if (windMs >= TURBINE_SPECS.ratedMs) {
     const overRatio = (windMs - TURBINE_SPECS.ratedMs) / (TURBINE_SPECS.cutOutMs - TURBINE_SPECS.ratedMs);
-    const activeBeta = Math.max(betaDeg, 4 + overRatio * 24);
+    const activeBeta = Math.min(85, Math.max(betaDeg + fault.pitchOffsetDeg, 4 + overRatio * 24));
     return {
-      powerMw: ratedMw,
+      powerMw: ratedMw * fault.powerFactor,
       status: 'rated',
       pitchDeg: activeBeta,
-      rpm: 12.6,
-      cp: Math.max(0.12, computeCpLambdaBeta(8.1, activeBeta)),
+      rpm: 12.6 * fault.rpmFactor,
+      cp: Math.max(0.08, computeCpLambdaBeta(8.1, activeBeta) * fault.powerFactor),
     };
   }
 
+  const effBeta = Math.min(45, betaDeg + fault.pitchOffsetDeg);
   const norm = (windMs - TURBINE_SPECS.cutInMs) / (TURBINE_SPECS.ratedMs - TURBINE_SPECS.cutInMs);
   const cpLive = computeCpLambdaBeta(8.1, betaDeg);
   const cpRef = Math.max(0.1, computeCpLambdaBeta(8.1, 2));
   const betaFactor = Math.max(0.28, Math.min(1.0, cpLive / cpRef));
   const cubicShape = Math.pow(norm, 2.65);
-  const rawMw = ratedMw * cubicShape * densityRatio * betaFactor;
+  const rawMw = ratedMw * cubicShape * densityRatio * betaFactor * fault.powerFactor;
   const powerMw = Math.min(ratedMw, Math.max(0, rawMw));
-  const rpm = 4.2 + norm * 8.4;
+  const rpm = (4.2 + norm * 8.4) * fault.rpmFactor;
 
   return {
     powerMw,
     status: 'generating',
-    pitchDeg: betaDeg,
+    pitchDeg: effBeta,
     rpm,
-    cp: cpLive,
+    cp: cpLive * fault.powerFactor,
   };
 }
 
@@ -558,6 +757,7 @@ export function evaluateWindFarm(
   turbulenceOn = true,
   simTimeSec = 0,
   betaDeg = 2,
+  faultId: WindFaultId = 'none',
 ): WindFarmResult {
   const ratedTurbineMw =
     environment === 'offshore' ? TURBINE_SPECS.offshoreRatedMw : TURBINE_SPECS.onshoreRatedMw;
@@ -592,7 +792,8 @@ export function evaluateWindFarm(
       }
     }
 
-    const totalDeficit = Math.min(0.32, Math.sqrt(deficitSq));
+    const yawWakePenalty = faultId === 'yaw_misalignment' ? 0.05 : 0;
+    const totalDeficit = Math.min(0.38, Math.sqrt(deficitSq) + yawWakePenalty);
     const microShift = turbulenceOn
       ? Math.sin(simTimeSec * 0.9 + t.index * 1.37) * 0.22
       : 0;
@@ -604,6 +805,7 @@ export function evaluateWindFarm(
       ratedTurbineMw,
       airDensityKgM3,
       betaDeg,
+      faultId,
     );
 
     return {
@@ -655,13 +857,14 @@ export function buildPowerCurveSeries(
   ratedMw: number,
   airDensityKgM3: number,
   betaDeg = 2,
+  faultId: WindFaultId = 'none',
 ) {
   const pts: Array<{ wind: number; powerMw: number }> = [];
   for (let w = 0; w <= 28; w += 0.5) {
     pts.push({
       wind: w,
       powerMw: Number(
-        evaluateSingleTurbinePowerMw(w, ratedMw, airDensityKgM3, betaDeg).powerMw.toFixed(2),
+        evaluateSingleTurbinePowerMw(w, ratedMw, airDensityKgM3, betaDeg, faultId).powerMw.toFixed(2),
       ),
     });
   }

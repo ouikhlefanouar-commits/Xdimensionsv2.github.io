@@ -3,14 +3,13 @@ import {
   Activity,
   AlertTriangle,
   ArrowDown,
+  BarChart3,
   BatteryCharging,
   Building2,
   ChevronDown,
   ChevronLeft,
-  ChevronRight,
   ChevronUp,
   Cloud,
-  Compass,
   Cpu,
   Download,
   Eye,
@@ -23,14 +22,12 @@ import {
   Pause,
   Play,
   Plus,
-  Presentation,
   RotateCcw,
   Sparkles,
   Sun,
   Video,
   X,
 } from 'lucide-react';
-import { AmbientMusicPlayer, MusicScene } from './components/AmbientMusicPlayer';
 import { FramerTransition } from './components/FramerTransition';
 import { OuipannelsLogo } from './components/OuipannelsLogo';
 import { IVPVCharts, ScopeTraceChart } from './components/TelemetryCharts';
@@ -99,22 +96,55 @@ class LazyModuleBoundary extends React.Component<
   }
 }
 
-// On-demand lazy loaded experiences — only fetched and mounted when the user chooses them
-const CanvaPresentationView = lazyWithRetry(() =>
-  import('./components/CanvaPresentationView').then((m) => ({ default: m.CanvaPresentationView })),
-);
-const CustomSolarSizingView = lazyWithRetry(() =>
-  import('./components/CustomSolarSizingView').then((m) => ({ default: m.CustomSolarSizingView })),
-);
-const WindFarmSimulationView = lazyWithRetry(() =>
-  import('./components/WindFarmSimulationView').then((m) => ({ default: m.WindFarmSimulationView })),
-);
-const AnimatedVideoExplainer = lazyWithRetry(() =>
-  import('./components/AnimatedVideoExplainer').then((m) => ({ default: m.AnimatedVideoExplainer })),
-);
-const SimulationResultsShowcase = lazyWithRetry(() =>
-  import('./components/SimulationResultsShowcase').then((m) => ({ default: m.SimulationResultsShowcase })),
-);
+// Reusable importers so all labs can be preloaded together when scrolling down to the Labs hub
+const loadCanvaPresentation = () =>
+  import('./components/CanvaPresentationView').then((m) => ({
+    default: m.CanvaPresentationView,
+  }));
+const loadCustomSolarSizing = () =>
+  import('./components/CustomSolarSizingView').then((m) => ({
+    default: m.CustomSolarSizingView,
+  }));
+const loadWindFarmSimulation = () =>
+  import('./components/WindFarmSimulationView').then((m) => ({
+    default: m.WindFarmSimulationView,
+  }));
+const loadAnimatedVideoExplainer = () =>
+  import('./components/AnimatedVideoExplainer').then((m) => ({
+    default: m.AnimatedVideoExplainer,
+  }));
+const loadSimulationResultsShowcase = () =>
+  import('./components/SimulationResultsShowcase').then((m) => ({
+    default: m.SimulationResultsShowcase,
+  }));
+const loadSolarSceneManager = () => import('./scene/SolarSceneManager');
+
+let labsPreloadPromise: Promise<void> | null = null;
+function preloadAllLabs() {
+  if (labsPreloadPromise) return labsPreloadPromise;
+  labsPreloadPromise = Promise.allSettled([
+    loadAnimatedVideoExplainer(),
+    loadCanvaPresentation(),
+    loadSolarSceneManager(),
+    loadSimulationResultsShowcase(),
+    loadCustomSolarSizing(),
+    loadWindFarmSimulation(),
+    import('./utils/exportSolarPdf'),
+    import('jspdf'),
+  ]).then((results) => {
+    if (results.some((r) => r.status === 'rejected')) {
+      labsPreloadPromise = null;
+    }
+  });
+  return labsPreloadPromise;
+}
+
+// On-demand lazy loaded experiences — preloaded eagerly when scrolling to the Labs hub
+const CanvaPresentationView = lazyWithRetry(loadCanvaPresentation);
+const CustomSolarSizingView = lazyWithRetry(loadCustomSolarSizing);
+const WindFarmSimulationView = lazyWithRetry(loadWindFarmSimulation);
+const AnimatedVideoExplainer = lazyWithRetry(loadAnimatedVideoExplainer);
+const SimulationResultsShowcase = lazyWithRetry(loadSimulationResultsShowcase);
 import {
   SOLAR_PANEL_MODELS,
   SYSTEM_FAULTS,
@@ -123,7 +153,6 @@ import {
 import {
   CameraFocusId,
   HARDWARE_PARTS,
-  PRESENTATION_CHAPTERS,
 } from './simulation/presentationData';
 import {
   CONVERTER_PARAMS,
@@ -142,7 +171,6 @@ import {
 } from './simulation/pvPhysics';
 
 type DockTab =
-  | 'presentation'
   | 'field-models'
   | 'cloud-shade'
   | 'faults'
@@ -159,6 +187,29 @@ type ClickToolMode =
 const DEFAULT_PANEL_INDEX = 0; // First interactive hero panel (R01-C01)
 const UTILITY_LOAD_DEMAND_W = 22000;
 const INTERACTIVE_PANEL_COUNT = 6;
+
+export interface LiveTelemetryPacket {
+  kw: number;
+  idealKw: number;
+  baseG: number;
+  effectiveG: number;
+  homes: number;
+  mpptPct: number;
+  captureRatio: number;
+  duty: number;
+  vout: number;
+  batterySoc: number;
+  batteryTempC: number;
+  netBattW: number;
+  maxTempC: number;
+  powerLossKw: number;
+  powerLossPct: number;
+  bypassCount: number;
+  isPlaying: boolean;
+  simTime: number;
+  mpptEnabled: boolean;
+  sunTracking: boolean;
+}
 
 function formatSolarHour(hour: number): string {
   const h = Math.floor(hour);
@@ -216,6 +267,7 @@ export default function App() {
   const [lang, setLang] = useState<Language>('en');
   const t = TRANSLATIONS[lang];
   const [showWelcome, setShowWelcome] = useState<boolean>(true);
+  const [welcomeSection, setWelcomeSection] = useState<'hero' | 'labs'>('hero');
   const [showCanvaPresentation, setShowCanvaPresentation] =
     useState<boolean>(false);
   const [showCustomSizing, setShowCustomSizing] = useState<boolean>(false);
@@ -224,6 +276,8 @@ export default function App() {
   const [showAboutModal, setShowAboutModal] = useState<boolean>(false);
   const [wheelZoom3D, setWheelZoom3D] = useState<boolean>(false);
   const [solar3DReady, setSolar3DReady] = useState<boolean>(false);
+  const [solar3DError, setSolar3DError] = useState<boolean>(false);
+  const [solarRetryKey, setSolarRetryKey] = useState<number>(0);
   const pendingIntroZoomRef = useRef<boolean>(false);
 
   // True only when the user actually chose the 3D Solar Simulation
@@ -283,9 +337,8 @@ export default function App() {
   const [manualDuty, setManualDuty] = useState<number>(CONVERTER_PARAMS.initialD);
   const [rLoad, setRLoad] = useState<number>(CONVERTER_PARAMS.defaultRload);
 
-  // Presentation & Dock state
-  const [chapterIdx, setChapterIdx] = useState<number>(0);
-  const [activeTab, setActiveTab] = useState<DockTab>('presentation');
+  // Dock state
+  const [activeTab, setActiveTab] = useState<DockTab>('field-models');
   const [dockCollapsed, setDockCollapsed] = useState<boolean>(
     () => typeof window !== 'undefined' && window.innerWidth < 768,
   );
@@ -297,6 +350,16 @@ export default function App() {
     () =>
       SOLAR_PANEL_MODELS.find((m) => m.id === modelId) || SOLAR_PANEL_MODELS[0],
     [modelId],
+  );
+
+  // Maximum power a single selected panel can generate (100% baseline at 1000 W/m², noon, tracking ON, MPPT ON, no fault)
+  const panelMaxPowerW = useMemo(
+    () =>
+      Math.max(
+        1,
+        evaluatePVCurve(1000, rLoad, 60, selectedModel, 'none').summary.Pmpp,
+      ),
+    [selectedModel, rLoad],
   );
 
   // Physics loop refs
@@ -327,7 +390,31 @@ export default function App() {
     };
   });
 
-  // Latest config ref for 30Hz physics & click handlers
+  // Zero-re-render telemetry packet updated every native display frame (90 Hz / 120 Hz / 60 Hz)
+  const liveTelemetryRef = useRef<LiveTelemetryPacket>({
+    kw: snapshot.fieldResult.totalActualPower / 1000,
+    idealKw: Math.max(0.1, snapshot.fieldResult.totalIdealPower / 1000),
+    baseG: 1000,
+    effectiveG: 1000,
+    homes: Math.max(0, Math.round(snapshot.fieldResult.totalActualPower / 420)),
+    mpptPct: 98,
+    captureRatio: 1,
+    duty: CONVERTER_PARAMS.initialD,
+    vout: snapshot.conv.Vout,
+    batterySoc: snapshot.conv.batterySoc,
+    batteryTempC: snapshot.conv.batteryTempC,
+    netBattW: snapshot.fieldResult.totalActualPower - UTILITY_LOAD_DEMAND_W,
+    maxTempC: snapshot.fieldResult.maxFieldCellTemp,
+    powerLossKw: 0,
+    powerLossPct: 0,
+    bypassCount: 0,
+    isPlaying: true,
+    simTime: 0,
+    mpptEnabled: true,
+    sunTracking: true,
+  });
+
+  // Latest config ref for native-refresh physics & click handlers
   const configRef = useRef({
     isPlaying,
     sunTracking,
@@ -348,6 +435,7 @@ export default function App() {
     baseIrradiance,
     manualDuty,
     rLoad,
+    panelMaxPowerW,
   });
   configRef.current = {
     isPlaying,
@@ -369,6 +457,7 @@ export default function App() {
     baseIrradiance,
     manualDuty,
     rLoad,
+    panelMaxPowerW,
   };
 
   // Selected panel I-V & P-V curves
@@ -388,14 +477,25 @@ export default function App() {
     );
   }, [selectedPanelSim, snapshot.effectiveG, rLoad, selectedModel, activeFault]);
 
-  // Dynamically load & mount Three.js Solar 3D Scene ONLY when user opens Solar 3D (dispose on exit)
+  // Dynamically load & mount Three.js Solar 3D Scene (preloaded on Labs hub, retryable on error)
   useEffect(() => {
     if (!inSolar3D || !canvasMountRef.current) return;
     let cancelled = false;
     let localManager: SolarSceneManager | null = null;
     const mountEl = canvasMountRef.current;
+    setSolar3DError(false);
 
-    import('./scene/SolarSceneManager').then(({ SolarSceneManager: ManagerClass }) => {
+    const loadWithRetry = async () => {
+      try {
+        return await loadSolarSceneManager();
+      } catch {
+        await new Promise((r) => window.setTimeout(r, 400));
+        return await loadSolarSceneManager();
+      }
+    };
+
+    loadWithRetry()
+      .then(({ SolarSceneManager: ManagerClass }) => {
       if (cancelled || !mountEl) return;
       const initCfg = configRef.current;
       const initGeom = computeIncidenceAndIrradiance(
@@ -521,7 +621,7 @@ export default function App() {
             const spec = HARDWARE_PARTS[payload.partId];
             if (spec) {
               localManager?.focusCamera(spec.cameraFocus);
-              setActiveTab('presentation');
+              setActiveTab('field-models');
               setDockCollapsed(false);
             }
           }
@@ -535,7 +635,12 @@ export default function App() {
       );
       sceneManagerRef.current = localManager;
       localManager.focusCamera('pv-field');
-    });
+    })
+      .catch(() => {
+        if (!cancelled) {
+          setSolar3DError(true);
+        }
+      });
 
     return () => {
       cancelled = true;
@@ -544,11 +649,12 @@ export default function App() {
         sceneManagerRef.current = null;
       }
     };
-  }, [inSolar3D]);
+  }, [inSolar3D, solarRetryKey]);
 
-  // Reset readiness on exit and trigger the smooth 6-panel intro zoom only after the 3D models paint
+  // Reset readiness and clear any stale floating hover tooltip on exit
   useEffect(() => {
     if (!inSolar3D) {
+      setHoverInfo(null);
       setSolar3DReady(false);
       pendingIntroZoomRef.current = false;
       if (introZoomTimerRef.current) {
@@ -570,15 +676,58 @@ export default function App() {
     }
   }, [inSolar3D, solar3DReady]);
 
-  // Physics Loop — runs ONLY when Solar 3D is active; throttles React UI snapshots (~10Hz) & pauses UI commits while scrolling
+  // Dismiss Lab 3 floating 3D hover tooltip immediately on scroll, wheel, blur, visibility change, or leaving the canvas
   useEffect(() => {
     if (!inSolar3D) return;
+    const clearHover = () => {
+      setHoverInfo((prev) => (prev ? null : prev));
+    };
+    const handleDocPointerMove = (e: PointerEvent) => {
+      const target = e.target;
+      const mount = canvasMountRef.current;
+      if (
+        !(target instanceof HTMLCanvasElement) ||
+        !mount ||
+        !mount.contains(target)
+      ) {
+        clearHover();
+      }
+    };
+    const handleVisibility = () => {
+      if (document.hidden) clearHover();
+    };
+    window.addEventListener('scroll', clearHover, { capture: true, passive: true });
+    window.addEventListener('wheel', clearHover, { capture: true, passive: true });
+    window.addEventListener('blur', clearHover);
+    document.addEventListener('visibilitychange', handleVisibility);
+    document.addEventListener('pointermove', handleDocPointerMove, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', clearHover, true);
+      window.removeEventListener('wheel', clearHover, true);
+      window.removeEventListener('blur', clearHover);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      document.removeEventListener('pointermove', handleDocPointerMove);
+    };
+  }, [inSolar3D]);
+
+  // Physics Loop — native requestAnimationFrame synced to display refresh (90 Hz / 120 Hz / 60 Hz)
+  // Updates 3D scene & liveTelemetryRef every frame; throttles React snapshots smoothly (~15 Hz) without scroll freeze
+  useEffect(() => {
+    if (!inSolar3D) return;
+    let rafId = 0;
     let lastPerf = performance.now();
     let lastUiCommit = 0;
+    let lastHistoryPush = 0;
 
-    const timer = window.setInterval(() => {
-      const now = performance.now();
-      const wallDt = Math.min((now - lastPerf) / 1000, 0.05);
+    // Cache single-panel I-V peak summary so unchanged irradiance doesn't re-sweep 60 pts every 90 Hz frame
+    let cachedG = NaN;
+    let cachedR = NaN;
+    let cachedModelId = '';
+    let cachedFault: SystemFaultId = 'none';
+    let cachedIdealPmpp = 0;
+
+    const tick = (now: number) => {
+      const wallDt = Math.min(Math.max(0, (now - lastPerf) / 1000), 0.05);
       lastPerf = now;
 
       const cfg = configRef.current;
@@ -593,21 +742,30 @@ export default function App() {
         cfg.sunTracking,
       );
 
-      const singlePanelIdeal = evaluatePVCurve(
-        geom.effectiveG,
-        cfg.rLoad,
-        60,
-        cfg.selectedModel,
-        cfg.activeFault,
-      ).summary;
+      if (
+        !Number.isFinite(cachedG) ||
+        Math.abs(geom.effectiveG - cachedG) > 0.05 ||
+        cfg.rLoad !== cachedR ||
+        cfg.selectedModel.id !== cachedModelId ||
+        cfg.activeFault !== cachedFault
+      ) {
+        cachedG = geom.effectiveG;
+        cachedR = cfg.rLoad;
+        cachedModelId = cfg.selectedModel.id;
+        cachedFault = cfg.activeFault;
+        cachedIdealPmpp = evaluatePVCurve(
+          geom.effectiveG,
+          cfg.rLoad,
+          60,
+          cfg.selectedModel,
+          cfg.activeFault,
+        ).summary.Pmpp;
+      }
 
       const currentTrackRatio =
-        singlePanelIdeal.Pmpp > 1
-          ? Math.min(
-              1,
-              Math.max(0.15, convStateRef.current.Ppv / singlePanelIdeal.Pmpp),
-            )
-          : 1;
+        cachedIdealPmpp > 1
+          ? Math.min(1, Math.max(0, convStateRef.current.Ppv / cachedIdealPmpp))
+          : 0;
 
       const fieldRes = evaluateSolarField(
         geom.effectiveG,
@@ -632,10 +790,10 @@ export default function App() {
           historyRef.current = [];
         }
 
-        convStateRef.current = stepBoostConverter(
+        const nextConv = stepBoostConverter(
           convStateRef.current,
           geom.effectiveG,
-          singlePanelIdeal.Pmpp,
+          cachedIdealPmpp,
           cfg.mpptEnabled,
           cfg.manualDuty,
           cfg.rLoad,
@@ -644,26 +802,80 @@ export default function App() {
           cfg.activeFault,
           fieldRes.totalActualPower,
         );
+        if (
+          Number.isFinite(nextConv.Ppv) &&
+          Number.isFinite(nextConv.Vout) &&
+          Number.isFinite(nextConv.D)
+        ) {
+          convStateRef.current = nextConv;
+        }
 
-        const c = convStateRef.current;
-        historyRef.current.push({
-          t: cfg.scenario === 'pdf-profile' ? simTimeRef.current % 4.0 : c.time,
-          G: baseG,
-          Geff: geom.effectiveG,
-          Ppv: c.Ppv,
-          Pmpp: singlePanelIdeal.Pmpp,
-          Pfield: fieldRes.totalActualPower,
-          Vpv: c.Vpv,
-          Vout: c.Vout,
-          D: c.D,
-          soc: c.batterySoc,
-        });
-        if (historyRef.current.length > 220) {
-          historyRef.current.shift();
+        if (now - lastHistoryPush >= 30) {
+          lastHistoryPush = now;
+          const ch = convStateRef.current;
+          historyRef.current.push({
+            t: cfg.scenario === 'pdf-profile' ? simTimeRef.current % 4.0 : ch.time,
+            G: baseG,
+            Geff: geom.effectiveG,
+            Ppv: ch.Ppv,
+            Pmpp: cachedIdealPmpp,
+            Pfield: fieldRes.totalActualPower,
+            Vpv: ch.Vpv,
+            Vout: ch.Vout,
+            D: ch.D,
+            soc: ch.batterySoc,
+          });
+          if (historyRef.current.length > 220) {
+            historyRef.current.shift();
+          }
         }
       }
 
       const c = convStateRef.current;
+      const netBattWNow =
+        cfg.activeFault === 'bms_thermal'
+          ? Math.min(1200, fieldRes.totalActualPower - UTILITY_LOAD_DEMAND_W)
+          : fieldRes.totalActualPower - UTILITY_LOAD_DEMAND_W;
+      const lossWNow = Math.max(0, fieldRes.totalIdealPower - fieldRes.totalActualPower);
+      const lossPctNow =
+        fieldRes.totalIdealPower > 0 ? (lossWNow / fieldRes.totalIdealPower) * 100 : 0;
+      let bypassNow = 0;
+      for (let i = 0; i < fieldRes.panels.length; i += 1) {
+        bypassNow += fieldRes.panels[i].bypassCount;
+      }
+
+      // Direct 90 Hz telemetry update (zero React allocations)
+      const lt = liveTelemetryRef.current;
+      lt.kw = fieldRes.totalActualPower / 1000;
+      lt.idealKw = Math.max(0.1, fieldRes.totalIdealPower / 1000);
+      lt.baseG = baseG;
+      lt.effectiveG = geom.effectiveG;
+      lt.homes = Math.max(0, fieldRes.totalActualPower / 420);
+      lt.mpptPct =
+        cfg.panelMaxPowerW > 1
+          ? Math.min(100, Math.max(0, (c.Ppv / cfg.panelMaxPowerW) * 100))
+          : 0;
+      lt.captureRatio = Math.min(
+        1,
+        Math.max(
+          0,
+          fieldRes.totalActualPower / Math.max(1, cfg.selectedModel.stcWatts * FIELD_PANEL_COUNT),
+        ),
+      );
+      lt.duty = c.D;
+      lt.vout = c.Vout;
+      lt.batterySoc = c.batterySoc;
+      lt.batteryTempC = c.batteryTempC;
+      lt.netBattW = netBattWNow;
+      lt.maxTempC = fieldRes.maxFieldCellTemp;
+      lt.powerLossKw = lossWNow / 1000;
+      lt.powerLossPct = lossPctNow;
+      lt.bypassCount = bypassNow;
+      lt.isPlaying = cfg.isPlaying;
+      lt.simTime = simTimeRef.current;
+      lt.mpptEnabled = cfg.mpptEnabled;
+      lt.sunTracking = cfg.sunTracking;
+
       sceneManagerRef.current?.updateLiveState({
         sunVec: geom.sunVec,
         panelTiltX: geom.panelTiltX,
@@ -690,8 +902,8 @@ export default function App() {
         viewMode: cfg.viewMode,
       });
 
-      // Throttle React state updates to ~10Hz and never interrupt active scrolling
-      if (!isScrollingRef.current && now - lastUiCommit >= 100) {
+      // Keep React telemetry smooth (~15 Hz) even while scrolling Simple Readings
+      if (now - lastUiCommit >= 65) {
         lastUiCommit = now;
         setSnapshot({
           conv: c,
@@ -703,9 +915,12 @@ export default function App() {
           fieldResult: fieldRes,
         });
       }
-    }, 33);
 
-    return () => window.clearInterval(timer);
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
   }, [inSolar3D]);
 
   // Keyboard shortcuts
@@ -746,16 +961,6 @@ export default function App() {
     showWindSimulation,
     showVideoExplainer,
   ]);
-
-  // Active ambient soundtrack scene (isolated inside <AmbientMusicPlayer />)
-  const inSimulation =
-    (!showWelcome && !showCanvaPresentation && !showCustomSizing) ||
-    showWindSimulation;
-  const musicScene: MusicScene = showWelcome
-    ? 'welcome'
-    : inSimulation
-    ? 'simulation'
-    : 'none';
 
   const toggleGiantCloud = () => {
     setGiantCloudOverField((v) => !v);
@@ -835,7 +1040,7 @@ export default function App() {
     setShowWindSimulation(false);
     setShowWelcome(false);
     setZoomedOnSix(focus === 'focus-six');
-    setActiveTab('presentation');
+    setActiveTab('field-models');
     setDockCollapsed(false);
     sceneManagerRef.current?.focusCamera(
       focus,
@@ -853,6 +1058,7 @@ export default function App() {
     setShowCustomSizing(false);
     setShowWindSimulation(false);
     setShowVideoExplainer(false);
+    setWelcomeSection('labs');
     setShowWelcome(true);
   };
 
@@ -879,23 +1085,11 @@ export default function App() {
     setManualDuty(CONVERTER_PARAMS.initialD);
     setRLoad(CONVERTER_PARAMS.defaultRload);
     setInspectedHardwareId(null);
-    setChapterIdx(0);
     simTimeRef.current = 0;
     convStateRef.current = createInitialConverterState();
     historyRef.current = [];
     setIsPlaying(true);
     sceneManagerRef.current?.focusCamera('overview');
-  };
-
-  const selectChapter = (idx: number) => {
-    setChapterIdx(idx);
-    setInspectedHardwareId(null);
-    const ch = PRESENTATION_CHAPTERS[idx];
-    sceneManagerRef.current?.focusCamera(
-      ch.cameraFocus,
-      selectedPanelIdx,
-      selectedCellIdx,
-    );
   };
 
   const cyclePanelModel = () => {
@@ -904,7 +1098,6 @@ export default function App() {
     setModelId(next.id);
   };
 
-  const chapter = PRESENTATION_CHAPTERS[chapterIdx];
   const inspectedPart = inspectedHardwareId
     ? HARDWARE_PARTS[inspectedHardwareId]
     : null;
@@ -919,10 +1112,25 @@ export default function App() {
         )
       : snapshot.fieldResult.totalActualPower - UTILITY_LOAD_DEMAND_W;
 
+  // Live production percentage vs maximum panel power — responds accurately to time of day,
+  // sun tracking ON/OFF, MPPT ON/OFF, irradiance, clouds/shade, and active faults.
   const mpptEffPct =
-    selectedSummary.Pmpp > 1
-      ? Math.min(100, (snapshot.conv.Ppv / selectedSummary.Pmpp) * 100)
+    panelMaxPowerW > 1
+      ? Math.min(100, Math.max(0, (snapshot.conv.Ppv / panelMaxPowerW) * 100))
       : 0;
+
+  const handleToggleMppt = () => {
+    setMpptEnabled((prev) => {
+      const next = !prev;
+      if (!next) {
+        // Detune fixed duty cycle slightly away from optimal MPP when switching to manual mode
+        // so the real boost converter immediately demonstrates unoptimized power loss.
+        const currentD = convStateRef.current.D;
+        setManualDuty(currentD > 0.56 ? 0.42 : 0.78);
+      }
+      return next;
+    });
+  };
 
   // Hover floating tooltip computation
   const hoveredPanel =
@@ -954,33 +1162,64 @@ export default function App() {
         inSolar3D ? 'overflow-y-auto scroll-smooth will-change-scroll' : 'overflow-hidden'
       }`}
     >
-      {/* Isolated Background Music Player (Welcome & 3D Simulations at 11%) */}
-      <AmbientMusicPlayer scene={musicScene} lang={lang} />
-
       {/* 3D Solar Loading Overlay — visible strictly inside Solar 3D until the models render their first frame */}
       {inSolar3D && (
         <div
           role="status"
           aria-live="polite"
-          aria-hidden={solar3DReady}
+          aria-hidden={solar3DReady && !solar3DError}
           className={`fixed inset-0 z-[70] flex flex-col items-center justify-center gap-4 bg-[#1F2A44] transition-opacity duration-200 ${
-            solar3DReady ? 'opacity-0 pointer-events-none' : 'opacity-100'
+            solar3DReady && !solar3DError ? 'opacity-0 pointer-events-none' : 'opacity-100'
           }`}
         >
           <OuipannelsLogo dark hero palette="navy-beige-gold" />
-          <div className="h-1 w-48 overflow-hidden rounded-full bg-[#E8DCC8]/15">
-            <div className="h-full w-1/2 rounded-full bg-gradient-to-r from-[#C6A75E] via-[#E8DCC8] to-[#9333EA] animate-loading-sweep" />
-          </div>
-          <span className="flex items-center gap-2 text-[11px] font-mono tracking-widest text-[#E8DCC8]/75 uppercase">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#C6A75E] animate-ping" />
-            <span>
-              {lang === 'fr'
-                ? 'Chargement du Champ Solaire 3D...'
-                : lang === 'ar'
-                ? 'جاري تحميل الحقل الشمسي ثلاثي الأبعاد...'
-                : 'Loading 3D Solar Field...'}
-            </span>
-          </span>
+          {solar3DError ? (
+            <div className="flex flex-col items-center gap-3 px-6 text-center text-[#E8DCC8]">
+              <p className="max-w-sm text-sm text-[#E8DCC8]/85">
+                {lang === 'fr'
+                  ? 'Le moteur 3D solaire n’a pas pu se charger. Veuillez réessayer.'
+                  : lang === 'ar'
+                  ? 'تعذر تحميل المحرك ثلاثي الأبعاد. يرجى المحاولة مجدداً.'
+                  : 'The 3D solar engine could not load right now. Please try again.'}
+              </p>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    labsPreloadPromise = null;
+                    setSolar3DError(false);
+                    setSolarRetryKey((k) => k + 1);
+                  }}
+                  className="rounded-lg bg-[#C6A75E] px-4 py-2 text-xs font-semibold text-[#1F2A44] cursor-pointer"
+                >
+                  {lang === 'fr' ? 'Réessayer' : lang === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+                </button>
+                <button
+                  type="button"
+                  onClick={exitToWelcome}
+                  className="rounded-lg border border-[#E8DCC8]/30 px-4 py-2 text-xs font-semibold text-[#E8DCC8] cursor-pointer"
+                >
+                  {t.backHomeBtn}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="h-1 w-48 overflow-hidden rounded-full bg-[#E8DCC8]/15">
+                <div className="h-full w-1/2 rounded-full bg-gradient-to-r from-[#C6A75E] via-[#E8DCC8] to-[#9333EA] animate-loading-sweep" />
+              </div>
+              <span className="flex items-center gap-2 text-[11px] font-mono tracking-widest text-[#E8DCC8]/75 uppercase">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#C6A75E] animate-ping" />
+                <span>
+                  {lang === 'fr'
+                    ? 'Chargement du Champ Solaire 3D...'
+                    : lang === 'ar'
+                    ? 'جاري تحميل الحقل الشمسي ثلاثي الأبعاد...'
+                    : 'Loading 3D Solar Field...'}
+                </span>
+              </span>
+            </>
+          )}
         </div>
       )}
 
@@ -993,8 +1232,10 @@ export default function App() {
       >
         <WelcomeLanding
           active={showWelcome}
+          initialSection={welcomeSection}
           lang={lang}
           onChangeLang={setLang}
+          onLabsApproach={preloadAllLabs}
           onOpenVideo={() => setShowVideoExplainer(true)}
           onEnterPresentation={() => {
             if (introZoomTimerRef.current) {
@@ -1086,13 +1327,15 @@ export default function App() {
         className="fixed inset-0 z-50"
       >
         {showVideoExplainer && (
-          <Suspense fallback={null}>
-            <AnimatedVideoExplainer
-              lang={lang}
-              onClose={() => setShowVideoExplainer(false)}
-              onLaunchSim={enterSimulationFlow}
-            />
-          </Suspense>
+          <LazyModuleBoundary onBack={() => setShowVideoExplainer(false)}>
+            <Suspense fallback={<div className="fixed inset-0 bg-[#1F2A44]" />}>
+              <AnimatedVideoExplainer
+                lang={lang}
+                onClose={() => setShowVideoExplainer(false)}
+                onLaunchSim={enterSimulationFlow}
+              />
+            </Suspense>
+          </LazyModuleBoundary>
         )}
       </FramerTransition>
 
@@ -1202,7 +1445,7 @@ export default function App() {
                 e.preventDefault();
                 setZoomedOnSix(false);
                 sceneManagerRef.current?.focusCamera('overview');
-                setActiveTab('presentation');
+                setActiveTab('field-models');
               }}
               className="whitespace-nowrap shrink-0 flex items-center gap-3"
             >
@@ -1213,21 +1456,22 @@ export default function App() {
             </span>
           </div>
 
-          {/* Zone 2: Clean Single-Line Nav Links */}
-          <nav className="hidden lg:flex items-center gap-5 text-[12.5px] font-medium text-[#1F2A44]/75">
+          {/* Zone 2: Clean Single-Line Nav Links with Dashboard Icons */}
+          <nav className="hidden lg:flex items-center gap-4 text-[12.5px] font-medium text-[#1F2A44]/75">
             <button
               onClick={() => {
                 setActiveTab('field-models');
                 setDockCollapsed(false);
                 sceneManagerRef.current?.focusCamera('pv-field');
               }}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer transition-colors ${
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer transition-colors flex items-center gap-1.5 ${
                 activeTab === 'field-models'
                   ? 'border-[#1F2A44] text-[#1F2A44] font-semibold'
                   : 'border-transparent hover:text-[#1F2A44]'
               }`}
             >
-              {t.navField}
+              <Layers size={14} className={activeTab === 'field-models' ? 'text-[#8C6D2E]' : ''} />
+              <span>{t.navField}</span>
             </button>
             <button
               onClick={() => {
@@ -1238,26 +1482,28 @@ export default function App() {
                   selectedPanelIdx,
                 );
               }}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer transition-colors ${
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer transition-colors flex items-center gap-1.5 ${
                 activeTab === 'cloud-shade'
                   ? 'border-[#1F2A44] text-[#1F2A44] font-semibold'
                   : 'border-transparent hover:text-[#1F2A44]'
               }`}
             >
-              {t.tabCloudShade}
+              <Cloud size={14} className={activeTab === 'cloud-shade' ? 'text-[#8C6D2E]' : ''} />
+              <span>{t.tabCloudShade}</span>
             </button>
             <button
               onClick={() => {
                 setActiveTab('faults');
                 setDockCollapsed(false);
               }}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer transition-colors ${
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer transition-colors flex items-center gap-1.5 ${
                 activeTab === 'faults'
                   ? 'border-[#1F2A44] text-[#1F2A44] font-semibold'
                   : 'border-transparent hover:text-[#1F2A44]'
               }`}
             >
-              {t.navFaults}
+              <AlertTriangle size={14} className={activeTab === 'faults' ? 'text-[#9333EA]' : ''} />
+              <span>{t.navFaults}</span>
             </button>
             <button
               onClick={() => {
@@ -1265,20 +1511,14 @@ export default function App() {
                 setDockCollapsed(false);
                 sceneManagerRef.current?.focusCamera('storage-rack');
               }}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer transition-colors ${
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer transition-colors flex items-center gap-1.5 ${
                 activeTab === 'curves-storage'
                   ? 'border-[#1F2A44] text-[#1F2A44] font-semibold'
                   : 'border-transparent hover:text-[#1F2A44]'
               }`}
             >
-              {t.navCurves}
-            </button>
-            <button
-              onClick={() => setShowCanvaPresentation(true)}
-              className="whitespace-nowrap shrink-0 py-1 text-[#1F2A44]/75 hover:text-[#1F2A44] cursor-pointer flex items-center gap-1"
-            >
-              <Presentation size={13} />
-              <span>Canva PDF</span>
+              <Activity size={14} className={activeTab === 'curves-storage' ? 'text-[#8C6D2E]' : ''} />
+              <span>{t.navCurves}</span>
             </button>
             <button
               onClick={() => setShowVideoExplainer(true)}
@@ -1296,9 +1536,9 @@ export default function App() {
             </button>
             <button
               onClick={scrollToResults}
-              className="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-md bg-[#1F2A44] text-[#E8DCC8] hover:bg-[#2A3859] cursor-pointer flex items-center gap-1 text-[11.5px]"
+              className="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-md bg-[#1F2A44] text-[#E8DCC8] hover:bg-[#2A3859] cursor-pointer flex items-center gap-1.5 text-[11.5px]"
             >
-              <ArrowDown size={12} className="text-[#C6A75E]" />
+              <BarChart3 size={12} className="text-[#C6A75E]" />
               <span>
                 {lang === 'fr'
                   ? 'Résultats Simples'
@@ -1387,10 +1627,12 @@ export default function App() {
               <div className="text-[9.5px] sm:text-[10.5px] font-mono tracking-wider text-[#8C6D2E] font-semibold truncate">
                 {inspectedPart
                   ? inspectedPart.subsystem[lang]
-                  : chapter.kicker[lang]}
+                  : '03 · Interactive 144-Panel Solar Field'}
               </div>
               <h1 className="font-display text-sm sm:text-xl font-semibold tracking-tight text-[#1F2A44] mt-0.5 text-balance leading-snug">
-                {inspectedPart ? inspectedPart.name[lang] : chapter.title[lang]}
+                {inspectedPart
+                  ? inspectedPart.name[lang]
+                  : `${selectedModel.brand} ${selectedModel.stcWatts}W · MPPT Lab`}
               </h1>
               <p className="hidden sm:block text-[11px] text-[#1F2A44]/80 mt-0.5">
                 {clickTool !== 'inspect'
@@ -1646,35 +1888,40 @@ export default function App() {
           </div>
 
           <div className="rounded-2xl liquid-glass-panel overflow-hidden text-[#1F2A44]">
-            {/* Separated Live Results Strip (Selected Panel | Whole 144-Panel Field | MPPT & Storage) */}
+            {/* Separated Live Results Strip with Icons (fixed height + nowrap to prevent vertical bouncing) */}
             <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[#C6A75E]/35 px-4 py-2 bg-[#1F2A44]/[0.06] text-xs">
               {/* 1. Selected Panel Result */}
-              <div className="pe-3 py-0.5 flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-[10px] font-mono uppercase tracking-wider text-[#1F2A44]/70">
-                    {t.selectedPanelHeader} ({FIELD_PANEL_NAMES[selectedPanelIdx]}
-                    {selectedCellIdx !== null
-                      ? ` · C${selectedCellIdx + 1}`
-                      : ''}
-                    )
+              <div className="pe-0 md:pe-3 py-0.5 md:h-[46px] flex items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <div className="w-8 h-8 rounded-lg bg-[#1F2A44] text-[#C6A75E] flex items-center justify-center shrink-0">
+                    <Sun size={15} />
                   </div>
-                  <div className="font-mono tabular-nums font-semibold text-[13px] text-[#1F2A44]">
-                    {selectedPanelSim
-                      ? selectedPanelSim.Pactual.toFixed(1)
-                      : '0.0'}{' '}
-                    W
-                    <span className="text-[11px] font-normal text-[#1F2A44]/70">
-                      {' '}
-                      ·{' '}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] font-mono uppercase tracking-wider text-[#1F2A44]/70 truncate whitespace-nowrap">
+                      {t.selectedPanelHeader} ({FIELD_PANEL_NAMES[selectedPanelIdx]}
+                      {selectedCellIdx !== null
+                        ? ` · C${selectedCellIdx + 1}`
+                        : ''}
+                      )
+                    </div>
+                    <div className="font-mono tabular-nums font-semibold text-[12.5px] text-[#1F2A44] whitespace-nowrap truncate">
                       {selectedPanelSim
-                        ? selectedPanelSim.maxCellTemp.toFixed(1)
-                        : '25'}{' '}
-                      °C
-                    </span>
+                        ? selectedPanelSim.Pactual.toFixed(1)
+                        : '0.0'}{' '}
+                      W
+                      <span className="text-[10.5px] font-normal text-[#1F2A44]/70">
+                        {' '}
+                        ·{' '}
+                        {selectedPanelSim
+                          ? selectedPanelSim.maxCellTemp.toFixed(1)
+                          : '25.0'}{' '}
+                        °C
+                      </span>
+                    </div>
                   </div>
                 </div>
-                <div className="text-end font-mono tabular-nums text-[10.5px] text-[#1F2A44]/75">
-                  <div>
+                <div className="text-end font-mono tabular-nums text-[10px] leading-tight text-[#1F2A44]/75 shrink-0 w-[90px] whitespace-nowrap">
+                  <div className="truncate">
                     G:{' '}
                     {selectedPanelSim
                       ? selectedPanelSim.effectiveG.toFixed(0)
@@ -1682,11 +1929,11 @@ export default function App() {
                     W/m²
                   </div>
                   <div
-                    className={
+                    className={`truncate ${
                       selectedPanelSim?.bypassCount
                         ? 'text-[#9333EA] font-semibold'
                         : 'text-[#8C6D2E] font-semibold'
-                    }
+                    }`}
                   >
                     {selectedPanelSim?.bypassCount
                       ? `${selectedPanelSim.bypassCount}× Bypass`
@@ -1696,32 +1943,37 @@ export default function App() {
               </div>
 
               {/* 2. Whole PV Field Result (144 Panels) */}
-              <div className="px-0 md:px-3 py-0.5 flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-[10px] font-mono uppercase tracking-wider text-[#1F2A44]/70">
-                    {t.wholeFieldHeader}
+              <div className="px-0 md:px-3 py-0.5 md:h-[46px] flex items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <div className="w-8 h-8 rounded-lg bg-[#C6A75E]/30 border border-[#C6A75E]/60 text-[#1F2A44] flex items-center justify-center shrink-0">
+                    <Layers size={15} />
                   </div>
-                  <div className="font-mono tabular-nums font-semibold text-[13px] text-[#1F2A44]">
-                    {(snapshot.fieldResult.totalActualPower / 1000).toFixed(2)}{' '}
-                    kW
-                    <span className="text-[11px] font-normal text-[#1F2A44]/70">
-                      {' '}
-                      / {(snapshot.fieldResult.totalIdealPower / 1000).toFixed(2)}{' '}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] font-mono uppercase tracking-wider text-[#1F2A44]/70 truncate whitespace-nowrap">
+                      {t.wholeFieldHeader}
+                    </div>
+                    <div className="font-mono tabular-nums font-semibold text-[12.5px] text-[#1F2A44] whitespace-nowrap truncate">
+                      {(snapshot.fieldResult.totalActualPower / 1000).toFixed(2)}{' '}
                       kW
-                    </span>
+                      <span className="text-[10.5px] font-normal text-[#1F2A44]/70">
+                        {' '}
+                        / {(snapshot.fieldResult.totalIdealPower / 1000).toFixed(2)}{' '}
+                        kW
+                      </span>
+                    </div>
                   </div>
                 </div>
-                <div className="text-end font-mono tabular-nums text-[10.5px] text-[#1F2A44]/75">
-                  <div>
+                <div className="text-end font-mono tabular-nums text-[10px] leading-tight text-[#1F2A44]/75 shrink-0 w-[94px] whitespace-nowrap">
+                  <div className="truncate">
                     Panels: {snapshot.fieldResult.activePanelsCount}/
                     {FIELD_PANEL_COUNT}
                   </div>
                   <div
-                    className={
+                    className={`truncate ${
                       snapshot.fieldResult.mismatchLossPct > 4
                         ? 'text-[#9333EA] font-semibold'
                         : ''
-                    }
+                    }`}
                   >
                     Loss: -{snapshot.fieldResult.mismatchLossPct.toFixed(1)}%
                   </div>
@@ -1729,43 +1981,43 @@ export default function App() {
               </div>
 
               {/* 3. Boost MPPT & Battery Storage Result */}
-              <div className="ps-0 md:ps-3 py-0.5 flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-[10px] font-mono uppercase tracking-wider text-[#1F2A44]/70">
-                    {t.mpptStorageHeader}
+              <div className="ps-0 md:ps-3 py-0.5 md:h-[46px] flex items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <div className="w-8 h-8 rounded-lg bg-[#9333EA]/15 border border-[#9333EA]/40 text-[#9333EA] flex items-center justify-center shrink-0">
+                    <BatteryCharging size={15} />
                   </div>
-                  <div className="font-mono tabular-nums font-semibold text-[13px] text-[#1F2A44]">
-                    SoC {snapshot.conv.batterySoc.toFixed(1)}%
-                    <span
-                      className={`text-[11px] font-semibold ${
-                        netBattW >= 0 ? 'text-[#8C6D2E]' : 'text-[#9333EA]'
-                      }`}
-                    >
-                      {' '}
-                      ({netBattW >= 0 ? '+' : ''}
-                      {(netBattW / 1000).toFixed(2)} kW)
-                    </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] font-mono uppercase tracking-wider text-[#1F2A44]/70 truncate whitespace-nowrap">
+                      {t.mpptStorageHeader}
+                    </div>
+                    <div className="font-mono tabular-nums font-semibold text-[12.5px] text-[#1F2A44] whitespace-nowrap truncate">
+                      SoC {snapshot.conv.batterySoc.toFixed(1)}%
+                      <span
+                        className={`text-[10.5px] font-semibold ${
+                          netBattW >= 0 ? 'text-[#8C6D2E]' : 'text-[#9333EA]'
+                        }`}
+                      >
+                        {' '}
+                        ({netBattW >= 0 ? '+' : ''}
+                        {(netBattW / 1000).toFixed(2)} kW)
+                      </span>
+                    </div>
                   </div>
                 </div>
-                <div className="text-end font-mono tabular-nums text-[10.5px] text-[#1F2A44]/75">
-                  <div>
+                <div className="text-end font-mono tabular-nums text-[10px] leading-tight text-[#1F2A44]/75 shrink-0 w-[106px] whitespace-nowrap">
+                  <div className="truncate">
                     D={snapshot.conv.D.toFixed(3)} · {mpptEffPct.toFixed(1)}%
                   </div>
-                  <div>Vout {snapshot.conv.Vout.toFixed(1)} V</div>
+                  <div className="truncate">Vout {snapshot.conv.Vout.toFixed(1)} V</div>
                 </div>
               </div>
             </div>
 
-            {/* Navigation Tabs + Global Instant Action Toggles */}
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-y border-[#C6A75E]/30">
+            {/* Navigation Tabs + Global Instant Action Toggles (single-line, never wraps) */}
+            <div className="flex flex-nowrap items-center justify-between gap-2 px-4 py-2 border-y border-[#C6A75E]/30 overflow-x-auto">
               <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#1F2A44]/10 overflow-x-auto">
                 {(
                   [
-                    {
-                      id: 'presentation',
-                      label: t.tabExplanation,
-                      Icon: Compass,
-                    },
                     { id: 'field-models', label: t.tabFieldModels, Icon: Layers },
                     { id: 'cloud-shade', label: t.tabCloudShade, Icon: Cloud },
                     { id: 'faults', label: t.tabFaults, Icon: AlertTriangle },
@@ -1792,7 +2044,7 @@ export default function App() {
               </div>
 
               {/* Instant Hardware Toggles: Zoom 6 / Whole Field, Model Cycle, Sun Tracking, MPPT, Thermal View */}
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
                 <button
                   onClick={() => {
                     const next = !zoomedOnSix;
@@ -1834,7 +2086,7 @@ export default function App() {
                 </button>
 
                 <button
-                  onClick={() => setMpptEnabled((v) => !v)}
+                  onClick={handleToggleMppt}
                   className={`px-2.5 py-1.5 text-[11px] font-medium rounded-md border cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
                     mpptEnabled
                       ? 'border-[#C6A75E]/70 bg-[#C6A75E]/25 text-[#1F2A44] font-semibold'
@@ -1865,128 +2117,46 @@ export default function App() {
               </div>
             </div>
 
-            {/* Active Dock Panel Content */}
-            <div key={activeTab} className="p-3.5 max-h-[250px] overflow-y-auto animate-framer-slide">
-              {activeTab === 'presentation' && (
-                <div>
-                  {inspectedPart ? (
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-                      <div className="md:col-span-7 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[11px] font-mono text-[#8C6D2E] font-semibold">
-                            {inspectedPart.subsystem[lang]}
-                          </span>
-                          <button
-                            onClick={() => {
-                              setInspectedHardwareId(null);
-                              sceneManagerRef.current?.focusCamera('overview');
-                            }}
-                            className="text-xs flex items-center gap-1 text-[#1F2A44]/75 hover:text-[#1F2A44] cursor-pointer"
-                          >
-                            <X size={13} />
-                            <span>{t.backToOverview}</span>
-                          </button>
-                        </div>
-                        <p className="text-sm leading-relaxed text-[#1F2A44]">
-                          {inspectedPart.role[lang]}
-                        </p>
-                        <div className="px-3 py-2 rounded-lg border border-[#C6A75E]/45 bg-[#1F2A44] font-mono text-xs text-[#C6A75E] font-semibold">
-                          {inspectedPart.formula}
-                        </div>
-                      </div>
-                      <div className="md:col-span-5 grid grid-cols-2 gap-2">
-                        {inspectedPart.specs.map((sp) => (
-                          <div
-                            key={sp.label}
-                            className="p-2 rounded-lg border border-[#1F2A44]/15 bg-[#F4ECE0]"
-                          >
-                            <div className="text-[10px] text-[#1F2A44]/70">
-                              {sp.label}
-                            </div>
-                            <div className="text-xs font-mono font-semibold mt-0.5 tabular-nums text-[#1F2A44]">
-                              {sp.value}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
+            {/* Active Dock Panel Content (stable height so switching tabs or live numbers never shifts the dock) */}
+            <div key={activeTab} className="p-3.5 h-[228px] overflow-y-auto animate-framer-slide">
+              {inspectedPart && activeTab === 'field-models' && (
+                <div className="mb-3 p-3 rounded-xl border border-[#C6A75E]/55 bg-[#F4ECE0] grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+                  <div className="md:col-span-7 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-mono text-[#8C6D2E] font-semibold">
+                        {inspectedPart.subsystem[lang]} · {inspectedPart.name[lang]}
+                      </span>
+                      <button
+                        onClick={() => {
+                          setInspectedHardwareId(null);
+                          sceneManagerRef.current?.focusCamera('overview');
+                        }}
+                        className="text-xs flex items-center gap-1 text-[#1F2A44]/75 hover:text-[#1F2A44] cursor-pointer"
+                      >
+                        <X size={13} />
+                        <span>{t.backToOverview}</span>
+                      </button>
                     </div>
-                  ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
-                      <div className="md:col-span-7 space-y-2">
-                        <p className="text-[13.5px] leading-relaxed text-[#1F2A44]">
-                          {chapter.explanation[lang]}
-                        </p>
-                        <div className="px-3 py-2 rounded-lg border border-[#C6A75E]/45 bg-[#1F2A44] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5">
-                          <span className="text-[11px] font-medium text-[#E8DCC8]/80">
-                            {chapter.formulaLabel[lang]}
-                          </span>
-                          <code className="font-mono text-xs font-semibold text-[#C6A75E]">
-                            {chapter.formula}
-                          </code>
-                        </div>
-                      </div>
-                      <div className="md:col-span-5 space-y-2">
-                        <div className="grid grid-cols-2 gap-2">
-                          {chapter.keySpecs.map((sp) => (
-                            <div
-                              key={sp.label}
-                              className="px-2.5 py-1.5 rounded-lg border border-[#1F2A44]/15 bg-[#F4ECE0]"
-                            >
-                              <div className="text-[10px] text-[#1F2A44]/70">
-                                {sp.label}
-                              </div>
-                              <div className="text-[11px] font-mono font-semibold truncate text-[#1F2A44]">
-                                {sp.value}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                        <div className="flex items-center justify-between pt-0.5">
-                          <div className="flex items-center gap-1">
-                            {PRESENTATION_CHAPTERS.map((ch, idx) => (
-                              <button
-                                key={ch.id}
-                                onClick={() => selectChapter(idx)}
-                                className={`px-2 py-1 text-[11px] font-mono rounded cursor-pointer ${
-                                  idx === chapterIdx
-                                    ? 'bg-[#1F2A44] text-[#C6A75E] font-semibold'
-                                    : 'text-[#1F2A44]/75 hover:bg-[#1F2A44]/12'
-                                }`}
-                              >
-                                {ch.index}
-                              </button>
-                            ))}
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              onClick={() =>
-                                selectChapter(
-                                  (chapterIdx -
-                                    1 +
-                                    PRESENTATION_CHAPTERS.length) %
-                                    PRESENTATION_CHAPTERS.length,
-                                )
-                              }
-                              className="p-1.5 rounded-md border border-[#1F2A44]/20 bg-[#F4ECE0] hover:border-[#1F2A44] cursor-pointer"
-                            >
-                              <ChevronLeft size={14} />
-                            </button>
-                            <button
-                              onClick={() =>
-                                selectChapter(
-                                  (chapterIdx + 1) %
-                                    PRESENTATION_CHAPTERS.length,
-                                )
-                              }
-                              className="p-1.5 rounded-md border border-[#1F2A44]/20 bg-[#F4ECE0] hover:border-[#1F2A44] cursor-pointer"
-                            >
-                              <ChevronRight size={14} />
-                            </button>
-                          </div>
-                        </div>
-                      </div>
+                    <p className="text-xs leading-relaxed text-[#1F2A44]">
+                      {inspectedPart.role[lang]}
+                    </p>
+                    <div className="px-2.5 py-1.5 rounded-lg border border-[#C6A75E]/45 bg-[#1F2A44] font-mono text-[11px] text-[#C6A75E] font-semibold">
+                      {inspectedPart.formula}
                     </div>
-                  )}
+                  </div>
+                  <div className="md:col-span-5 grid grid-cols-2 gap-1.5">
+                    {inspectedPart.specs.map((sp) => (
+                      <div
+                        key={sp.label}
+                        className="p-1.5 rounded-lg border border-[#1F2A44]/15 bg-white/75"
+                      >
+                        <div className="text-[9.5px] text-[#1F2A44]/70">{sp.label}</div>
+                        <div className="text-[11px] font-mono font-semibold tabular-nums text-[#1F2A44]">
+                          {sp.value}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -2384,11 +2554,11 @@ export default function App() {
                         <span>{t.seeFieldEffect}</span>
                       </button>
                     </div>
-                    <div className="text-[11px] font-mono text-[#1F2A44]/75 tabular-nums">
+                    <div className="text-[11px] font-mono text-[#1F2A44]/75 tabular-nums whitespace-nowrap truncate">
                       Panel {FIELD_PANEL_NAMES[selectedPanelIdx]}:{' '}
                       {selectedPanelSim?.shadedCellCount ?? 0} shaded ·{' '}
                       {selectedPanelSim?.cloudCellCount ?? 0} cloud · Max{' '}
-                      {selectedPanelSim?.maxCellTemp.toFixed(1) ?? '25'} °C
+                      {selectedPanelSim?.maxCellTemp.toFixed(1) ?? '25.0'} °C
                     </div>
                   </div>
                 </div>
@@ -2529,50 +2699,55 @@ export default function App() {
 
       {/* Scrollable Interactive Plain-Language Results & Morocco Engineering Guide */}
       {inSolar3D && (
-        <Suspense fallback={null}>
-          <SimulationResultsShowcase
-            lang={lang}
-            fieldResult={snapshot.fieldResult}
-            conv={snapshot.conv}
-            history={snapshot.history}
-            selectedModel={selectedModel}
-            baseG={snapshot.baseG}
-            solarHour={solarHour}
-            sunTracking={sunTracking}
-            mpptEnabled={mpptEnabled}
-            giantCloudOverField={giantCloudOverField}
-            giantBuildingShade={giantBuildingShade}
-            activeFault={activeFault}
-            mpptEffPct={mpptEffPct}
-            netBattW={netBattW}
-            onScrollTo3D={scrollTo3DField}
-            onToggleMppt={() => setMpptEnabled((v) => !v)}
-            onToggleSunTracking={() => setSunTracking((v) => !v)}
-            onToggleCloud={toggleGiantCloud}
-            onToggleShade={toggleGiantBuildingShade}
-            onClearWeatherAndFaults={() => {
-              clearCloudsAndShades();
-              setActiveFault('none');
-              setMpptEnabled(true);
-            }}
-            onSelectSolarHour={(hr) => {
-              setSolarHour(hr);
-            }}
-            onApplyIrradiance={(g) => {
-              setScenario('interactive');
-              setBaseIrradiance(g);
-            }}
-            onFocusCamera={(focus) => {
-              setZoomedOnSix(focus === 'focus-six');
-              sceneManagerRef.current?.focusCamera(
-                focus,
-                selectedPanelIdx,
-                selectedCellIdx,
-              );
-            }}
-            onOpenPresentation={() => setShowCanvaPresentation(true)}
-          />
-        </Suspense>
+        <LazyModuleBoundary onBack={exitToWelcome}>
+          <Suspense fallback={null}>
+            <SimulationResultsShowcase
+              lang={lang}
+              fieldResult={snapshot.fieldResult}
+              conv={snapshot.conv}
+              history={snapshot.history}
+              liveTelemetryRef={liveTelemetryRef}
+              selectedModel={selectedModel}
+              baseG={snapshot.baseG}
+              solarHour={solarHour}
+              sunTracking={sunTracking}
+              mpptEnabled={mpptEnabled}
+              giantCloudOverField={giantCloudOverField}
+              giantBuildingShade={giantBuildingShade}
+              activeFault={activeFault}
+              mpptEffPct={mpptEffPct}
+              netBattW={netBattW}
+              manualDuty={manualDuty}
+              rLoad={rLoad}
+              onSelectFault={(faultId) => setActiveFault(faultId)}
+              onScrollTo3D={scrollTo3DField}
+              onToggleMppt={handleToggleMppt}
+              onToggleSunTracking={() => setSunTracking((v) => !v)}
+              onToggleCloud={toggleGiantCloud}
+              onToggleShade={toggleGiantBuildingShade}
+              onClearWeatherAndFaults={() => {
+                clearCloudsAndShades();
+                setActiveFault('none');
+                setMpptEnabled(true);
+              }}
+              onSelectSolarHour={(hr) => {
+                setSolarHour(hr);
+              }}
+              onApplyIrradiance={(g) => {
+                setScenario('interactive');
+                setBaseIrradiance(g);
+              }}
+              onFocusCamera={(focus) => {
+                setZoomedOnSix(focus === 'focus-six');
+                sceneManagerRef.current?.focusCamera(
+                  focus,
+                  selectedPanelIdx,
+                  selectedCellIdx,
+                );
+              }}
+            />
+          </Suspense>
+        </LazyModuleBoundary>
       )}
     </div>
   );

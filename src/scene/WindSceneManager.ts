@@ -320,9 +320,11 @@ export class WindSceneManager {
     this.applyEnvironmentVisuals(initialState.environment);
 
     // Events: double-click ONLY selects/isolates so orbiting stays butter-smooth
+    this.renderer.domElement.addEventListener('pointerdown', this.handlePointerLeave);
     this.renderer.domElement.addEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.addEventListener('dblclick', this.handleDoubleClick);
     this.renderer.domElement.addEventListener('pointerleave', this.handlePointerLeave);
+    this.renderer.domElement.addEventListener('pointercancel', this.handlePointerLeave);
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
@@ -879,6 +881,7 @@ export class WindSceneManager {
 
   private raycastTurbine(clientX: number, clientY: number): number | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
     _pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     _pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(_pointer, this.camera);
@@ -890,6 +893,18 @@ export class WindSceneManager {
   }
 
   private handlePointerMove = (e: PointerEvent) => {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (
+      rect.width <= 0 ||
+      rect.height <= 0 ||
+      e.clientX < rect.left ||
+      e.clientX > rect.right ||
+      e.clientY < rect.top ||
+      e.clientY > rect.bottom
+    ) {
+      this.handlePointerLeave();
+      return;
+    }
     const now = performance.now();
     if (now - this.lastHoverCheck < 45) return;
     this.lastHoverCheck = now;
@@ -911,6 +926,8 @@ export class WindSceneManager {
   };
 
   private handlePointerLeave = () => {
+    this.lastHoverCheck = 0;
+    this.renderer.domElement.style.cursor = 'grab';
     this.onHoverTurbine({ turbineIndex: null, x: 0, y: 0 });
   };
 
@@ -1084,9 +1101,12 @@ export class WindSceneManager {
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
     this.resizeObserver.disconnect();
+    this.handlePointerLeave();
+    this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerLeave);
     this.renderer.domElement.removeEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.removeEventListener('dblclick', this.handleDoubleClick);
     this.renderer.domElement.removeEventListener('pointerleave', this.handlePointerLeave);
+    this.renderer.domElement.removeEventListener('pointercancel', this.handlePointerLeave);
     this.controls.dispose();
     this.pmremGenerator.dispose();
     this.scene.traverse((obj) => {

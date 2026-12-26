@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowRight,
+  ArrowUp,
   Cpu,
   Download,
   Instagram,
@@ -16,8 +17,10 @@ import { InteractiveWelcomeCanvas } from './InteractiveWelcomeCanvas';
 
 interface WelcomeLandingProps {
   active: boolean;
+  initialSection?: 'hero' | 'labs';
   lang: Language;
   onChangeLang: (l: Language) => void;
+  onLabsApproach?: () => void;
   onOpenVideo: () => void;
   onEnterPresentation: () => void;
   onEnterSimulation: () => void;
@@ -192,8 +195,10 @@ const LoopingHeroLogo: React.FC = React.memo(() => {
 
 export const WelcomeLanding: React.FC<WelcomeLandingProps> = ({
   active,
+  initialSection = 'hero',
   lang,
   onChangeLang,
+  onLabsApproach,
   onOpenVideo,
   onEnterPresentation,
   onEnterSimulation,
@@ -202,6 +207,7 @@ export const WelcomeLanding: React.FC<WelcomeLandingProps> = ({
 }) => {
   const [cardsVisible, setCardsVisible] = useState(true);
   const [imgErrors, setImgErrors] = useState<Record<string, boolean>>({});
+  const preloadedLabsRef = useRef(false);
 
   const rootContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -231,9 +237,37 @@ export const WelcomeLanding: React.FC<WelcomeLandingProps> = ({
     setCardsVisible(true);
   }, []);
 
+  const triggerLabsPreload = () => {
+    if (preloadedLabsRef.current) return;
+    preloadedLabsRef.current = true;
+    onLabsApproach?.();
+  };
+
   const scrollToPortals = () => {
+    triggerLabsPreload();
     cardsSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
+
+  const scrollToHero = () => {
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // When returning from any lab, jump straight to the Labs hub before paint & ensure everything is preloaded
+  useLayoutEffect(() => {
+    if (!active || initialSection !== 'labs') return;
+    triggerLabsPreload();
+    const scroller = scrollContainerRef.current;
+    const cards = cardsSectionRef.current;
+    if (scroller && cards) {
+      scroller.style.scrollBehavior = 'auto';
+      scroller.scrollTop = cards.offsetTop;
+      requestAnimationFrame(() => {
+        if (scrollContainerRef.current) {
+          scrollContainerRef.current.style.scrollBehavior = '';
+        }
+      });
+    }
+  }, [active, initialSection]);
 
   const portals = [
     {
@@ -378,6 +412,13 @@ export const WelcomeLanding: React.FC<WelcomeLandingProps> = ({
       {/* Scrollable Sections Container */}
       <div
         ref={scrollContainerRef}
+        onScroll={(e) => {
+          if (preloadedLabsRef.current) return;
+          const el = e.currentTarget;
+          if (el.scrollTop > Math.max(80, el.clientHeight * 0.15)) {
+            triggerLabsPreload();
+          }
+        }}
         className="relative z-10 w-full h-full overflow-y-auto scroll-smooth will-change-scroll [transform:translateZ(0)]"
       >
         {/* SECTION 1 (Above the fold): Painterly Navy Studio + Interactive 5s Looping Xdimensions Emblem */}
@@ -401,6 +442,8 @@ export const WelcomeLanding: React.FC<WelcomeLandingProps> = ({
           {/* Clean Scroll Down Trigger */}
           <button
             onClick={scrollToPortals}
+            onPointerEnter={triggerLabsPreload}
+            onFocus={triggerLabsPreload}
             className="animate-scroll-float flex flex-col items-center gap-2 text-xs font-medium text-[#E8DCC8]/85 hover:text-[#C6A75E] cursor-pointer transition-colors pb-2"
           >
             <span className="tracking-[0.16em] uppercase text-[11px]">
@@ -424,6 +467,20 @@ export const WelcomeLanding: React.FC<WelcomeLandingProps> = ({
                 : 'opacity-0 translate-y-8'
             }`}
           >
+            <button
+              type="button"
+              onClick={scrollToHero}
+              className="mx-auto mb-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#161F34]/80 border border-[#C6A75E]/35 text-[11px] font-mono text-[#E8DCC8]/75 hover:text-[#C6A75E] hover:border-[#C6A75E] cursor-pointer transition-colors"
+            >
+              <ArrowUp size={12} />
+              <span>
+                {lang === 'fr'
+                  ? 'Accueil'
+                  : lang === 'ar'
+                  ? 'الواجهة الرئيسية'
+                  : 'Welcome'}
+              </span>
+            </button>
             <div className="text-xs font-mono tracking-[0.2em] uppercase text-[#C6A75E]">
               {copy.sectionEyebrow}
             </div>
